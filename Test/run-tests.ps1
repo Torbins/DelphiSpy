@@ -135,8 +135,16 @@ $variants = @(
     @{ Dir = '270-x64'; Arch = 'x64'; Title = 'DelphiSpy Test 34 x64 packages'; Memory = $null },
     @{ Dir = '280-x86'; Arch = 'x86'; Title = 'DelphiSpy Test 35 x86 packages'; Memory = $null },
     @{ Dir = '280-x64'; Arch = 'x64'; Title = 'DelphiSpy Test 35 x64 packages'; Memory = $null },
-    # 280 is tried first and refuses the 270 target
+    @{ Dir = '290-x86'; Arch = 'x86'; Title = 'DelphiSpy Test 36 x86 packages'; Memory = $null },
+    @{ Dir = '290-x64'; Arch = 'x64'; Title = 'DelphiSpy Test 36 x64 packages'; Memory = $null },
+    @{ Dir = '370-x86'; Arch = 'x86'; Title = 'DelphiSpy Test 37 x86 packages'; Memory = $null },
+    @{ Dir = '370-x64'; Arch = 'x64'; Title = 'DelphiSpy Test 37 x64 packages'; Memory = $null },
+    # 370, 290 and 280 are tried first and refuse the 270 target
     @{ Dir = '270-x86-nopkg'; Arch = 'x86'; Title = 'DelphiSpy Test 34 x86 static'; Memory = 'own, guarded' },
+    @{ Dir = '290-x64-nopkg'; Arch = 'x64'; Title = 'DelphiSpy Test 36 x64 static'; Memory = 'own, guarded' },
+    @{ Dir = '370-x86-nopkg'; Arch = 'x86'; Title = 'DelphiSpy Test 37 x86 static'; Memory = 'own, guarded' },
+    @{ Dir = '370-x64-sharemem'; Arch = 'x64'; Title = 'DelphiSpy Test 37 x64 static ShareMem'; Memory = 'borlndmm.dll' },
+    @{ Dir = '290-x86-simplesharemem'; Arch = 'x86'; Title = 'DelphiSpy Test 36 x86 static SimpleShareMem'; Memory = 'shared by the target' },
     @{ Dir = '280-x86-nopkg'; Arch = 'x86'; Title = 'DelphiSpy Test 35 x86 static'; Memory = 'own, guarded' },
     @{ Dir = '280-x64-nopkg'; Arch = 'x64'; Title = 'DelphiSpy Test 35 x64 static'; Memory = 'own, guarded' },
     @{ Dir = '280-x86-sharemem'; Arch = 'x86'; Title = 'DelphiSpy Test 35 x86 static ShareMem'; Memory = 'borlndmm.dll' },
@@ -478,9 +486,14 @@ function Close-FmxTarget($Proc, [IntPtr]$Form) {
 $fmxVariants = @(
     @{ Dir = 'fmx-280-x86'; Arch = 'x86'; Title = 'DelphiSpy FMX Test 35 x86 packages'; Inspector = 'DelphiSpyInspectFmx280.dll'; Memory = $null },
     @{ Dir = 'fmx-270-x64'; Arch = 'x64'; Title = 'DelphiSpy FMX Test 34 x64 packages'; Inspector = 'DelphiSpyInspectFmx270.dll'; Memory = $null },
+    @{ Dir = 'fmx-290-x86'; Arch = 'x86'; Title = 'DelphiSpy FMX Test 36 x86 packages'; Inspector = 'DelphiSpyInspectFmx290.dll'; Memory = $null },
+    @{ Dir = 'fmx-370-x64'; Arch = 'x64'; Title = 'DelphiSpy FMX Test 37 x64 packages'; Inspector = 'DelphiSpyInspectFmx370.dll'; Memory = $null },
     @{ Dir = 'fmx-280-x64-nopkg'; Arch = 'x64'; Title = 'DelphiSpy FMX Test 35 x64 static'; Inspector = 'DelphiSpyInspectFmxNoPkg280.dll'; Memory = 'own, guarded' },
-    # 280 is tried first and refuses the 270 target
+    @{ Dir = 'fmx-290-x64-nopkg'; Arch = 'x64'; Title = 'DelphiSpy FMX Test 36 x64 static'; Inspector = 'DelphiSpyInspectFmxNoPkg290.dll'; Memory = 'own, guarded' },
+    @{ Dir = 'fmx-370-x86-nopkg'; Arch = 'x86'; Title = 'DelphiSpy FMX Test 37 x86 static'; Inspector = 'DelphiSpyInspectFmxNoPkg370.dll'; Memory = 'own, guarded' },
+    # 370, 290 and 280 are tried first and refuse the 270 target
     @{ Dir = 'fmx-270-x86-nopkg'; Arch = 'x86'; Title = 'DelphiSpy FMX Test 34 x86 static'; Inspector = 'DelphiSpyInspectFmxNoPkg270.dll'; Memory = 'own, guarded' },
+    @{ Dir = 'fmx-370-x64-simplesharemem'; Arch = 'x64'; Title = 'DelphiSpy FMX Test 37 x64 static SimpleShareMem'; Inspector = 'DelphiSpyInspectFmxNoPkg370.dll'; Memory = 'shared by the target' },
     @{ Dir = 'fmx-280-x86-sharemem'; Arch = 'x86'; Title = 'DelphiSpy FMX Test 35 x86 static ShareMem'; Inspector = 'DelphiSpyInspectFmxNoPkg280.dll'; Memory = 'borlndmm.dll' },
     @{ Dir = 'fmx-280-x64-simplesharemem'; Arch = 'x64'; Title = 'DelphiSpy FMX Test 35 x64 static SimpleShareMem'; Inspector = 'DelphiSpyInspectFmxNoPkg280.dll'; Memory = 'shared by the target' }
 )
@@ -508,7 +521,7 @@ foreach ($v in $fmxVariants) {
         Check 'form window' $r.window.hwnd $form.ToInt64()
         Check 'form style object' (@($r.control.children | Where-Object style).Count) 1
         if ($v.Memory) { Check 'FMX module' $r.process.fmxModule 'FmxTestTarget.exe' }
-        else { CheckLike 'FMX package' $r.process.fmxPackage 'fmx2?0.bpl' }
+        else { CheckLike 'FMX package' $r.process.fmxPackage "fmx$($v.Dir.Substring(4, 3)).bpl" }
 
         # Picking: dp to pixels and back
         $ok = FmxGet $a $form $fa 'btnOk'
@@ -665,7 +678,9 @@ function Remote($Server, $Password, [object[]]$Bodies) {
 $remoteVariants = @(
     @{ Dir = '280-x86-server'; Title = 'DelphiSpy Test 35 x86 static server' },
     @{ Dir = '280-x64-server-pkg'; Title = 'DelphiSpy Test 35 x64 packages server' },
-    @{ Dir = '270-x64-server'; Title = 'DelphiSpy Test 34 x64 static server' }
+    @{ Dir = '270-x64-server'; Title = 'DelphiSpy Test 34 x64 static server' },
+    @{ Dir = '290-x86-server'; Title = 'DelphiSpy Test 36 x86 static server' },
+    @{ Dir = '370-x64-server-pkg'; Title = 'DelphiSpy Test 37 x64 packages server' }
 )
 
 foreach ($v in $remoteVariants) {
@@ -734,7 +749,9 @@ foreach ($v in $remoteVariants) {
 
 $remoteFmxVariants = @(
     @{ Dir = 'fmx-280-x86-server'; Title = 'DelphiSpy FMX Test 35 x86 static server' },
-    @{ Dir = 'fmx-270-x64-server-pkg'; Title = 'DelphiSpy FMX Test 34 x64 packages server' }
+    @{ Dir = 'fmx-270-x64-server-pkg'; Title = 'DelphiSpy FMX Test 34 x64 packages server' },
+    @{ Dir = 'fmx-370-x86-server'; Title = 'DelphiSpy FMX Test 37 x86 static server' },
+    @{ Dir = 'fmx-290-x64-server-pkg'; Title = 'DelphiSpy FMX Test 36 x64 packages server' }
 )
 
 foreach ($v in $remoteFmxVariants) {

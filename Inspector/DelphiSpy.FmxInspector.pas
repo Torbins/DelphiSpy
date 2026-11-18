@@ -14,8 +14,8 @@ unit DelphiSpy.FmxInspector;
   TStrings) has the layout of the inspector's own.
 
   - A form is found from its window through the window property that FMX
-    gives each form's window ('FIREMONKEY' + process id), forms by
-    enumerating the process' windows.
+    gives each form's window ('FIREMONKEY' + process id, from Delphi 13 on
+    + '_' + thread id), forms by enumerating the process' windows.
   - Controls have no windows: a point is resolved to the topmost visible
     control whose AbsoluteRect holds it, in the form's coordinates (dp; the
     window's pixels divided by the form's scale). HitTest doesn't matter,
@@ -63,6 +63,14 @@ const
   {$DEFINE FORM_SIZE_KNOWN}
 const
   FormInstanceSize = {$IFDEF WIN64}1200{$ELSE}708{$ENDIF};
+{$ELSEIF CompilerVersion = 36}
+  {$DEFINE FORM_SIZE_KNOWN}
+const
+  FormInstanceSize = {$IFDEF WIN64}1224{$ELSE}724{$ENDIF};
+{$ELSEIF CompilerVersion = 37}
+  {$DEFINE FORM_SIZE_KNOWN}
+const
+  FormInstanceSize = {$IFDEF WIN64}1248{$ELSE}740{$ENDIF};
 {$IFEND}
 
 type
@@ -300,21 +308,30 @@ end;
 
 { Forms and windows }
 
-function FmxWindowProperty: string;
+// The form that FMX stores in the window property of a form's window. Its
+// name is 'FIREMONKEY' + process id up to Delphi 12, and from Delphi 13 on
+// 'FIREMONKEY' + process id + '_' + thread id (of the thread that set up
+// FMX's platform services, the one the form windows belong to).
+function FmxWindowProp(Wnd: HWND; Pid, Tid: DWORD): Pointer;
 begin
-  Result := Format('FIREMONKEY%.8X', [GetCurrentProcessId]);
+  Result := Pointer(GetProp(Wnd, PChar(Format('FIREMONKEY%.8X_%.8X', [Pid, Tid]))));
+  if Result = nil then
+    Result := Pointer(GetProp(Wnd, PChar(Format('FIREMONKEY%.8X', [Pid]))));
 end;
 
 // The FMX form of Wnd itself, or nil. Check it with CheckTarget before use.
 function FindForm(Wnd: HWND): TObject;
 var
-  Pid: DWORD;
+  Pid, Tid: DWORD;
   P: Pointer;
 begin
   Result := nil;
-  if (Wnd = 0) or (GetWindowThreadProcessId(Wnd, Pid) = 0) or (Pid <> GetCurrentProcessId) then
+  if Wnd = 0 then
     Exit;
-  P := Pointer(GetProp(Wnd, PChar(FmxWindowProperty)));
+  Tid := GetWindowThreadProcessId(Wnd, Pid);
+  if (Tid = 0) or (Pid <> GetCurrentProcessId) then
+    Exit;
+  P := FmxWindowProp(Wnd, Pid, Tid);
   if (P <> nil) and LooksLikeObject(P) and IsForm(TObject(P)) then
     Result := TObject(P);
 end;

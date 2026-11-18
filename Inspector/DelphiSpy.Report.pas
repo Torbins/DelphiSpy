@@ -135,7 +135,12 @@ end;
 procedure AddFloat(Obj: TJSONObject; const Name: string; Value: Double);
 begin
   // Singles as they were set: 12.3, not 12.3000001907349
-  Obj.AddPair(Name, TJSONNumber.Create(SimpleRoundTo(Value, -3)));
+  Value := SimpleRoundTo(Value, -3);
+  // Whole numbers as integers: Delphi 12 and later write 16.0 for a Double
+  if (Frac(Value) < 0.00001) and (Abs(Value) < 1E15) then
+    Obj.AddPair(Name, TJSONNumber.Create(Trunc(Value)))
+  else
+    Obj.AddPair(Name, TJSONNumber.Create(Value));
 end;
 
 procedure AddBool(Obj: TJSONObject; const Name: string; Value: Boolean);

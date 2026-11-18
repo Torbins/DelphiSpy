@@ -12,7 +12,7 @@ Shown for the picked control:
 - Bound action and its `OnExecute` handler, class hierarchy, raw JSON, and a history of picks
 - **Parents**: the control tree of the form, unfolded down to the picked control, with all children of each parent on the way. Unfold any control to list its children (read from the target on demand). Select a control to inspect it instead.
 
-Graphic controls (`TLabel`, `TSpeedButton`, `TImage`...) and disabled controls are found too. Delphi 10.4 (270) and 11 (280) targets are supported, both 32- and 64-bit. So are the forms of FireMonkey applications, their controls, and the objects of the controls' styles.
+Graphic controls (`TLabel`, `TSpeedButton`, `TImage`...) and disabled controls are found too. Delphi 10.4 (270), 11 (280), 12 (290) and 13 (370) targets are supported, both 32- and 64-bit. Delphi 13 jumped in its package numbering: its packages are `rtl370.bpl`, `vcl370.bpl` and `fmx370.bpl` (BDS 37.0), so its inspectors carry the suffix 370. So are the forms of FireMonkey applications, their controls, and the objects of the controls' styles.
 
 Applications on other computers of the network can be inspected too, if they link the unit `DelphiSpy.Server` (`DelphiSpy.FmxServer` for FireMonkey; see [Inspecting over the network](#inspecting-over-the-network)).
 
@@ -36,7 +36,7 @@ build.cmd            :: tool, injectors, hook and inspector DLLs, plus test targ
 build.cmd notests    :: skip the test targets
 ```
 
-Requires Delphi 10.4 (BDS 21.0) and Delphi 11 (BDS 22.0). Set `BDS21` / `BDS22` if they are not in the default folders.
+Requires Delphi 10.4 (BDS 21.0), 11 (BDS 22.0), 12 (BDS 23.0) and 13 (BDS 37.0). The tool, the injectors and the hook are built with Delphi 11; each inspector with the Delphi version it is for. Set `BDS21` / `BDS22` / `BDS23` / `BDS37` if they are not in the default folders.
 Output:
 
 ```
@@ -47,12 +47,20 @@ bin\x86\  bin\x64\
     DelphiSpyHook.dll                   hook stub, no packages
     DelphiSpyInspect270.dll             inspector for rtl270/vcl270 targets (Delphi 10.4)
     DelphiSpyInspect280.dll             inspector for rtl280/vcl280 targets (Delphi 11)
+    DelphiSpyInspect290.dll             inspector for rtl290/vcl290 targets (Delphi 12)
+    DelphiSpyInspect370.dll             inspector for rtl370/vcl370 targets (Delphi 13)
     DelphiSpyInspectNoPkg270.dll        inspector for Delphi 10.4 targets without runtime packages
     DelphiSpyInspectNoPkg280.dll        inspector for Delphi 11 targets without runtime packages
+    DelphiSpyInspectNoPkg290.dll        inspector for Delphi 12 targets without runtime packages
+    DelphiSpyInspectNoPkg370.dll        inspector for Delphi 13 targets without runtime packages
     DelphiSpyInspectFmx270.dll          inspector for FireMonkey targets with fmx270 (Delphi 10.4)
     DelphiSpyInspectFmx280.dll          inspector for FireMonkey targets with fmx280 (Delphi 11)
+    DelphiSpyInspectFmx290.dll          inspector for FireMonkey targets with fmx290 (Delphi 12)
+    DelphiSpyInspectFmx370.dll          inspector for FireMonkey targets with fmx370 (Delphi 13)
     DelphiSpyInspectFmxNoPkg270.dll     inspector for Delphi 10.4 FireMonkey targets without runtime packages
     DelphiSpyInspectFmxNoPkg280.dll     inspector for Delphi 11 FireMonkey targets without runtime packages
+    DelphiSpyInspectFmxNoPkg290.dll     inspector for Delphi 12 FireMonkey targets without runtime packages
+    DelphiSpyInspectFmxNoPkg370.dll     inspector for Delphi 13 FireMonkey targets without runtime packages
 ```
 
 Deploy the whole `bin` folder; DelphiSpy picks `x86` or `x64` by the target's bitness.
@@ -83,7 +91,7 @@ A target that loads no `vclNNN.bpl` links the VCL statically, so it has its own 
 
 ## FireMonkey targets
 
-FireMonkey applications are inspected like VCL ones: with and without runtime packages, Delphi 10.4 and 11, 32- and 64-bit, through the CLI, and over the network (with `DelphiSpy.FmxServer`). The hook stub tells a FireMonkey form by the property that FMX gives the window of each form (`FIREMONKEY` + process ID). It loads `DelphiSpyInspectFmxNNN.dll` if the target loads `fmxNNN.bpl`, and otherwise a no-packages inspector, `DelphiSpyInspectFmxNoPkgNNN.dll`: the first, newest version first, that accepts the target. It accepts targets whose `TCommonCustomForm` has the size it has in its own Delphi version (the RTL classes have the same size in 10.4 and 11; FMX's don't).
+FireMonkey applications are inspected like VCL ones: with and without runtime packages, Delphi 10.4 to 13, 32- and 64-bit, through the CLI, and over the network (with `DelphiSpy.FmxServer`). The hook stub tells a FireMonkey form by the property that FMX gives the window of each form (`FIREMONKEY` + process ID, from Delphi 13 on followed by `_` + thread ID). It loads `DelphiSpyInspectFmxNNN.dll` if the target loads `fmxNNN.bpl`, and otherwise a no-packages inspector, `DelphiSpyInspectFmxNoPkgNNN.dll`: the first, newest version first, that accepts the target. It accepts targets whose `TCommonCustomForm` has the size it has in its own Delphi version (the RTL classes have the same size in 10.4 to 13; FMX's don't).
 
 FMX controls have no windows, so some things work differently:
 
@@ -116,7 +124,7 @@ DelphiSpy can't drag its finder onto a window on another computer, nor inject an
 3. In DelphiSpy, click **Connect...**. It lists the applications with `DelphiSpy.Server` on the local network (exe, process ID, computer, address). For a computer in another network, type its name or IP address (several, separated by `;`; an address ending in `.0` searches its /24 network) and click **Search**. Select one and **Connect**.
 4. **Forms...** lists the application's forms; pick one to inspect it, then browse its controls on the **Parents** tab. **F6** (or the first item of the Forms menu) inspects the control at the mouse cursor of the remote computer, for whoever sits there, or when you control it over remote desktop. Properties are read and edited as for local targets.
 
-The unit links DelphiSpy's inspector into the application, so nothing is injected: the inspector sees the application's own VCL (or FireMonkey). That works with and without runtime packages, with any memory manager, for 32- and 64-bit, and for any Delphi version the inspector compiles with (10.4 and 11 are tested). DelphiSpy and the application may be built with different Delphi versions.
+The unit links DelphiSpy's inspector into the application, so nothing is injected: the inspector sees the application's own VCL (or FireMonkey). That works with and without runtime packages, with any memory manager, for 32- and 64-bit, and for any Delphi version the inspector compiles with (10.4, 11, 12 and 13 are tested). DelphiSpy and the application may be built with different Delphi versions.
 
 Settings, made in the `.dpr` before `Application.Run`, or with environment variables of the application:
 
@@ -179,7 +187,7 @@ echo {"op":"set","address":"$02A41B20","property":"Panels[0].Text","value":"Read
 
 ## Tests
 
-`Test\run-tests.ps1` starts the test targets: 10.4/11 × x86/x64 with packages, and without packages (plain, with `ShareMem` and with `SimpleShareMem`). It inspects their controls through the CLI, edits some of their properties, checks the JSON, and checks that each target still closes normally. Targets that link `DelphiSpy.Server` (11 x86 without packages, 11 x64 with packages, 10.4 x64 without packages) are inspected the same way through `DelphiSpyRemote.exe`, over the loopback address, with a password. So is the FireMonkey target, `Test\FmxTestTarget.dpr`, in the same variants (11 x86 and 10.4 x64 with packages, 11 x64 and 10.4 x86 without, 11 x86 with `ShareMem`, 11 x64 with `SimpleShareMem`, and with `DelphiSpy.FmxServer` 11 x86 without packages and 10.4 x64 with them). Its controls are found by name through `children`, and picked at the center of the `screenRect` that `get` reports. `-Only <pattern>` runs the variants whose folder in `Test\bin` matches (`-Only fmx-*`):
+`Test\run-tests.ps1` starts the test targets: 10.4/11/12/13 × x86/x64 with packages, and without packages (plain, with `ShareMem` and with `SimpleShareMem`). It inspects their controls through the CLI, edits some of their properties, checks the JSON, and checks that each target still closes normally. Targets that link `DelphiSpy.Server` (11 and 12 x86 without packages, 11 and 13 x64 with packages, 10.4 x64 without packages) are inspected the same way through `DelphiSpyRemote.exe`, over the loopback address, with a password. So is the FireMonkey target, `Test\FmxTestTarget.dpr`, in the same variants (11 and 12 x86, 10.4 and 13 x64 with packages, 11 and 12 x64, 10.4 and 13 x86 without, 11 x86 with `ShareMem`, 11 and 13 x64 with `SimpleShareMem`, and with `DelphiSpy.FmxServer` 11 and 13 x86 without packages, 10.4 and 12 x64 with them). Its controls are found by name through `children`, and picked at the center of the `screenRect` that `get` reports. `-Only <pattern>` runs the variants whose folder in `Test\bin` matches (`-Only fmx-*`):
 
 ```bat
 powershell -ExecutionPolicy Bypass -File Test\run-tests.ps1

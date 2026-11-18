@@ -114,7 +114,8 @@ begin
 end;
 
 // True if Wnd or a parent window is a FireMonkey form: FMX gives the window
-// of each form the property 'FIREMONKEY' + process id
+// of each form the property 'FIREMONKEY' + process id, from Delphi 13 on
+// 'FIREMONKEY' + process id + '_' + id of the thread the window belongs to
 function IsFmxWindow(Wnd: HWND): Boolean;
 var
   Name: string;
@@ -122,7 +123,8 @@ begin
   Name := 'FIREMONKEY' + HexStr(GetCurrentProcessId);
   while Wnd <> 0 do
   begin
-    if GetProp(Wnd, PChar(Name)) <> 0 then
+    if (GetProp(Wnd, PChar(Name)) <> 0) or
+      (GetProp(Wnd, PChar(Name + '_' + HexStr(GetWindowThreadProcessId(Wnd, nil)))) <> 0) then
       Exit(True);
     Wnd := GetParent(Wnd);
   end;
