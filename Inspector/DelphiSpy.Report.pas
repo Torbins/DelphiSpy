@@ -137,7 +137,7 @@ begin
   // Singles as they were set: 12.3, not 12.3000001907349
   Value := SimpleRoundTo(Value, -3);
   // Whole numbers as integers: Delphi 12 and later write 16.0 for a Double
-  if (Frac(Value) < 0.00001) and (Abs(Value) < 1E15) then
+  if (Abs(Frac(Value)) < 0.00001) and (Abs(Value) < 1E15) then
     Obj.AddPair(Name, TJSONNumber.Create(Trunc(Value)))
   else
     Obj.AddPair(Name, TJSONNumber.Create(Value));
