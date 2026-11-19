@@ -9,14 +9,15 @@ unit DelphiSpy.Target;
   the vcl package too.
 
   The no-packages inspectors (DelphiSpyInspectNoPkgNNN.dll and
-  DelphiSpyInspectFmxNoPkgNNN.dll) link the RTL (and the VCL) statically, as the
-  target does. Built by the same Delphi version, the target's objects have the
+  DelphiSpyInspectFmxNoPkgNNN.dll) link the RTL statically, as the target
+  does. Built by the same Delphi version, the target's objects have the
   layout of the inspector's classes, so their fields, RTTI, virtual methods
   and static methods work, but their classes are the target's own. So classes
   are compared by name (IsKindOf).
 
-  The FMX inspectors don't link FireMonkey at all: they reach the target's FMX
-  objects through RTTI, and their classes by name (AncestorNamed).
+  The FMX inspectors don't link FireMonkey at all, nor the no-packages VCL
+  inspectors the VCL: they reach the target's objects through RTTI, and their
+  classes by name (AncestorNamed).
 
   DelphiSpy.Server links the inspector into the target itself, which then works
   like a package inspector: the RTL it sees is its own. }

@@ -32,13 +32,18 @@ type
   // A property of the instances of Cls that RTTI doesn't list, because it is
   // declared public or protected (TControl.Caption). Ordinal values
   // (Boolean, enumerations, small sets, integers) go through GetOrd/SetOrd,
-  // strings through GetStr/SetStr. No setter means read-only. KeepsString:
-  // SetStr stores the string in the object (in framework code of the
-  // inspector), instead of handing the object's window a copy.
+  // strings through GetStr/SetStr. No setter means read-only, with
+  // ReadOnlyReason as the message if it is set. KeepsString: SetStr stores the
+  // string in the object (in framework code of the inspector), instead of
+  // handing the object's window a copy. The property applies to the instances
+  // of Cls, or, when Cls is nil, to the objects Applies accepts (for
+  // inspectors that don't link the framework).
   TExtraProp = record
     Name, Scope: string;
     Info: PTypeInfo;
     Cls: TClass;
+    Applies: TFunc<TObject, Boolean>;
+    ReadOnlyReason: string;
     KeepsString: Boolean;
     GetOrd: TFunc<TObject, Integer>;
     SetOrd: TProc<TObject, Integer>;
@@ -461,7 +466,10 @@ end;
 
 function TExtraProp.AppliesTo(Obj: TObject): Boolean;
 begin
-  Result := IsKindOf(Obj, Cls);
+  if Cls <> nil then
+    Result := IsKindOf(Obj, Cls)
+  else
+    Result := Assigned(Applies) and Applies(Obj);
 end;
 
 function TExtraProp.IsString: Boolean;
@@ -487,6 +495,8 @@ begin
   if Assigned(SetStr) and not IsEditable then
     raise EConvertError.CreateFmt('%s cannot be edited: the inspector doesn''t share the target''s ' +
       'memory manager.', [Name]);
+  if not IsEditable and (ReadOnlyReason <> '') then
+    raise EConvertError.Create(ReadOnlyReason);
   if not IsEditable then
     raise EConvertError.CreateFmt('%s is read-only.', [Name]);
   if IsString then

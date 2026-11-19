@@ -3,10 +3,10 @@ unit DelphiSpy.Inspector;
 { Runs inside the target process, on the GUI thread that owns the picked
   window. The package inspector DLLs are linked with the rtl and vcl runtime
   packages only, so the VCL objects seen here are the target's own: Owner,
-  Parent and RTTI can be walked directly. The no-packages inspectors link the
-  VCL statically and see the target's objects as foreign ones of the same
-  layout; this unit finds them through their windows, and DelphiSpy.Target
-  compares their classes by name, so this unit uses IsKindOf instead of "is".
+  Parent and RTTI can be walked directly. DelphiSpy.Server links this unit
+  into the application itself, which works the same way. The inspectors for
+  targets without runtime packages use DelphiSpy.VclRttiInspector instead,
+  which links no VCL.
 
   Requests (DelphiSpyRequest) are JSON objects with "op" and "address", the
   control.address of an earlier report (or of a parent or child listed in
@@ -34,8 +34,6 @@ uses
 
 procedure DelphiSpyInspect(Wnd: HWND; X, Y: Integer; ReplyWnd: HWND); stdcall;
 procedure DelphiSpyRequest(Wnd: HWND; Request: PAnsiChar; ReplyWnd: HWND); stdcall;
-// Exported by the no-packages inspectors only
-function DelphiSpyProbe(Wnd: HWND): BOOL; stdcall;
 
 // The reply of DelphiSpyRequest as JSON, for DelphiSpy.Server. Wnd may be 0: the
 // control is then looked for in every form.
@@ -55,64 +53,10 @@ type
 
 { The target's controls }
 
-// The VCL of the no-packages inspectors (OwnRtl) is not the target's: they
-// find controls through the window property that every VCL module in the
-// process sets ('Delphi' + process id), and forms by enumerating the
-// process' windows. CheckTarget makes sure that the target's VCL has this
-// inspector's layout.
-
-// False, with a message, when the VCL of Ctrl doesn't have this inspector's
-// layout: the target was built with another Delphi version
-function CheckTarget(Ctrl: TControl; out Error: string): Boolean;
-const
-  Classes: array[0..2] of TClass = (TComponent, TControl, TWinControl);
-var
-  Cls, Target: TClass;
-  Size, Props: Integer;
-begin
-  for Cls in Classes do
-  begin
-    if (Cls = TWinControl) and not IsKindOf(Ctrl, TWinControl) then
-      Break;
-    Target := TargetClass(Ctrl, Cls);
-    if Target = nil then
-    begin
-      Error := Format('%s is not a VCL control: it doesn''t inherit from %s.', [Ctrl.ClassName, Cls.ClassName]);
-      Exit(False);
-    end;
-    Size := Target.InstanceSize;
-    Props := GetTypeData(Target.ClassInfo)^.PropCount;
-    if (Size <> Cls.InstanceSize) or (Props <> GetTypeData(Cls.ClassInfo)^.PropCount) then
-    begin
-      Error := Format('The target''s VCL doesn''t match the inspector''s (Delphi %.1f): its %s has %d bytes ' +
-        'and %d published properties, the inspector''s %d and %d. The target may be built with another ' +
-        'Delphi version.', [CompilerVersion, Cls.ClassName, Size, Props, Cls.InstanceSize,
-        GetTypeData(Cls.ClassInfo)^.PropCount]);
-      Exit(False);
-    end;
-  end;
-  Result := True;
-end;
-
-// The VCL control of Wnd, or nil. Check it with CheckTarget before use.
+// The VCL control of Wnd, or nil
 function FindTargetControl(Wnd: HWND): TWinControl;
-var
-  Atom: TAtom;
-  Pid: DWORD;
-  P: Pointer;
 begin
-  if not OwnRtl then
-    Exit(FindControl(Wnd));
-  Result := nil;
-  if (Wnd = 0) or (GetWindowThreadProcessId(Wnd, Pid) = 0) or (Pid <> GetCurrentProcessId) then
-    Exit;
-  // Vcl.Controls sets this property for every window it creates, in every module
-  Atom := GlobalFindAtom(PChar(Format('Delphi%.8X', [GetCurrentProcessId])));
-  if Atom = 0 then
-    Exit;
-  P := Pointer(GetProp(Wnd, MakeIntAtom(Atom)));
-  if (P <> nil) and LooksLikeObject(P) and IsKindOf(TObject(P), TWinControl) then
-    Result := TWinControl(P);
+  Result := FindControl(Wnd);
 end;
 
 // The VCL control of Wnd or of its nearest parent window that has one
@@ -127,42 +71,13 @@ begin
   end;
 end;
 
-function CollectForm(Wnd: HWND; List: TList<TWinControl>): BOOL; stdcall;
-var
-  Ctrl: TWinControl;
-  Error: string;
-begin
-  try
-    Ctrl := FindTargetControl(Wnd);
-    if (Ctrl <> nil) and CheckTarget(Ctrl, Error) and (Ctrl.Parent = nil) then
-      List.Add(Ctrl);
-  except
-    // Not into EnumWindows
-  end;
-  Result := True;
-end;
-
-// The target's forms (in the no-packages inspectors, all parentless windowed
-// controls) that pass CheckTarget
 function TargetForms: TArray<TWinControl>;
 var
-  List: TList<TWinControl>;
   I: Integer;
 begin
-  if not OwnRtl then
-  begin
-    SetLength(Result, Screen.CustomFormCount);
-    for I := 0 to Screen.CustomFormCount - 1 do
-      Result[I] := Screen.CustomForms[I];
-    Exit;
-  end;
-  List := TList<TWinControl>.Create;
-  try
-    EnumWindows(@CollectForm, LPARAM(List));
-    Result := List.ToArray;
-  finally
-    List.Free;
-  end;
+  SetLength(Result, Screen.CustomFormCount);
+  for I := 0 to Screen.CustomFormCount - 1 do
+    Result[I] := Screen.CustomForms[I];
 end;
 
 // GetParentForm(Ctrl, True)
@@ -329,14 +244,7 @@ begin
   if LinkedInspectorName <> '' then
     AddStr(Result, 'computer', GetEnvironmentVariable('COMPUTERNAME'));
   AddStr(Result, 'framework', 'VCL');
-  if OwnRtl then
-  begin
-    // The module that links the target's VCL: the exe, or a DLL with its own VCL
-    if Ctrl <> nil then
-      AddStr(Result, 'vclModule', ClassModuleName(TargetClass(Ctrl, TControl)));
-    AddStr(Result, 'memoryManager', MemoryManagerText);
-  end
-  else if MemoryManagerMode = mmLinked then
+  if MemoryManagerMode = mmLinked then
     // Linked into a target without runtime packages
     AddStr(Result, 'vclModule', ClassModuleName(TControl))
   else
@@ -378,14 +286,9 @@ begin
   // belong to the nearest VCL parent
   Found := WindowControl(Wnd);
   if Found = nil then
-    if OwnRtl then
-      Exit(ErrorReport(Format('Window $%x is not a VCL control.', [NativeUInt(Wnd)])))
-    else
-      Exit(ErrorReport(Format('Window $%x is not a VCL control of the shared VCL (%s). It may be a ' +
-        'non-VCL window, or belong to a module linked without runtime packages.',
-        [NativeUInt(Wnd), ClassModuleName(TControl)])));
-  if not CheckTarget(Found, Result) then
-    Exit(ErrorReport(Result));
+    Exit(ErrorReport(Format('Window $%x is not a VCL control of the shared VCL (%s). It may be a ' +
+      'non-VCL window, or belong to a module linked without runtime packages.',
+      [NativeUInt(Wnd), ClassModuleName(TControl)])));
 
   // Graphic controls (TLabel, TSpeedButton, TImage...) have no window of their own
   Ctrl := Found;
@@ -515,8 +418,6 @@ var
   Ctrl: TControl;
 begin
   Root := WindowControl(Wnd);
-  if (Root <> nil) and not CheckTarget(Root, Result) then
-    Exit(ErrorReport(Result));
 
   Value := TJSONObject.ParseJSONValue(RequestJson);
   Changed := nil;
@@ -607,19 +508,6 @@ begin
     Json := ErrorReport(ExceptionText);
   end;
   SendReply(ReplyWnd, Json);
-end;
-
-function DelphiSpyProbe(Wnd: HWND): BOOL; stdcall;
-var
-  Ctrl: TWinControl;
-  Error: string;
-begin
-  try
-    Ctrl := WindowControl(Wnd);
-    Result := (Ctrl <> nil) and CheckTarget(Ctrl, Error);
-  except
-    Result := False;
-  end;
 end;
 
 end.

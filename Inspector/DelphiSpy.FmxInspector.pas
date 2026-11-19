@@ -7,9 +7,10 @@ unit DelphiSpy.FmxInspector;
   It links no FMX unit. Initializing a second FireMonkey in the target (its
   platform services, windows and OLE) would be too intrusive for the
   no-packages inspectors, and the package inspectors needn't load fmxNNN.bpl.
-  So it reaches the target's FMX objects through their RTTI, and tells their
-  classes by name (DelphiSpy.Target.AncestorNamed): public properties (Children,
-  Parent, AbsoluteRect), published ones (Visible, Position) and the fields
+  So it reaches the target's FMX objects through their RTTI
+  (DelphiSpy.RttiAccess), and tells their classes by name
+  (DelphiSpy.Target.AncestorNamed): public properties (Children, Parent,
+  AbsoluteRect), published ones (Visible, Position) and the fields
   of TStyledControl. What it needs of the RTL (TComponent, TBasicAction,
   TStrings) has the layout of the inspector's own.
 
@@ -51,7 +52,8 @@ implementation
 uses
   System.Types, System.SysUtils, System.Classes, System.TypInfo, System.Rtti, System.UITypes,
   System.UIConsts, System.JSON, System.Generics.Collections,
-  DelphiSpy.Properties, DelphiSpy.Members, DelphiSpy.Target, DelphiSpy.MemoryManager, DelphiSpy.Report;
+  DelphiSpy.Properties, DelphiSpy.Members, DelphiSpy.Target, DelphiSpy.MemoryManager, DelphiSpy.Report,
+  DelphiSpy.RttiAccess;
 
 // TCommonCustomForm.InstanceSize of the FMX of this Delphi version. For
 // other versions (when DelphiSpy.FmxServer links the inspector) it isn't checked.
@@ -78,96 +80,6 @@ type
     Wnd: HWND;
     Form: TObject;
   end;
-
-var
-  // Keeps the RTTI objects
-  Context: TRttiContext;
-
-{ RTTI }
-
-// The value of Obj's published or public property Name; empty if it has none
-function PropValue(Obj: TObject; const Name: string): TValue;
-var
-  ObjType: TRttiType;
-  Prop: TRttiProperty;
-begin
-  Result := TValue.Empty;
-  if (Obj = nil) or (Obj.ClassInfo = nil) then
-    Exit;
-  ObjType := Context.GetType(Obj.ClassType);
-  if ObjType = nil then
-    Exit;
-  Prop := ObjType.GetProperty(Name);
-  if (Prop <> nil) and Prop.IsReadable and (Prop.PropertyType <> nil) then
-    Result := Prop.GetValue(Obj);
-end;
-
-function PropObject(Obj: TObject; const Name: string): TObject;
-var
-  Value: TValue;
-begin
-  Value := PropValue(Obj, Name);
-  if Value.IsObject then
-    Result := Value.AsObject
-  else
-    Result := nil;
-end;
-
-function PropBool(Obj: TObject; const Name: string; Default: Boolean): Boolean;
-var
-  Value: TValue;
-begin
-  Value := PropValue(Obj, Name);
-  if Value.IsEmpty or (Value.Kind <> tkEnumeration) then
-    Result := Default
-  else
-    Result := Value.AsOrdinal <> 0;
-end;
-
-function PropFloat(Obj: TObject; const Name: string): Double;
-var
-  Value: TValue;
-begin
-  Value := PropValue(Obj, Name);
-  case Value.Kind of
-    tkFloat: Result := Value.AsExtended;
-    tkInteger, tkInt64: Result := Value.AsOrdinal;
-  else
-    Result := 0;
-  end;
-end;
-
-function PropString(Obj: TObject; const Name: string; out Text: string): Boolean;
-var
-  Value: TValue;
-begin
-  Value := PropValue(Obj, Name);
-  Result := Value.Kind in [tkString, tkLString, tkWString, tkUString];
-  if Result then
-    Text := Value.AsString;
-end;
-
-// A published property's value as the property list shows it
-function PublishedValue(Obj: TObject; const Name: string): string;
-var
-  Prop: PPropInfo;
-begin
-  Prop := GetPropInfo(Obj, Name);
-  if Prop = nil then
-    Result := ''
-  else
-    Result := PublishedText(Obj, Prop);
-end;
-
-function PropRect(Obj: TObject; const Name: string; out R: TRectF): Boolean;
-var
-  Value: TValue;
-begin
-  Value := PropValue(Obj, Name);
-  Result := (Value.Kind = tkRecord) and (Value.DataSize = SizeOf(TRectF));
-  if Result then
-    Value.ExtractRawData(@R);
-end;
 
 { The target's objects }
 
@@ -1031,9 +943,6 @@ begin
 end;
 
 initialization
-  Context := TRttiContext.Create;
   RegisterNames;
   RegisterObjects;
-finalization
-  Context.Free;
 end.

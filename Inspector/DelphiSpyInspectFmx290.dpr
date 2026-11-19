@@ -16,6 +16,7 @@ uses
   DelphiSpy.Properties in 'DelphiSpy.Properties.pas',
   DelphiSpy.Members in 'DelphiSpy.Members.pas',
   DelphiSpy.Report in 'DelphiSpy.Report.pas',
+  DelphiSpy.RttiAccess in 'DelphiSpy.RttiAccess.pas',
   DelphiSpy.FmxInspector in 'DelphiSpy.FmxInspector.pas';
 
 exports

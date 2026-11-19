@@ -121,7 +121,7 @@ exit /b 1
 
 rem :dcc <bds root> <dcc32|dcc64> <dpr|dpk> <exe output dir> <dcu dir name> <extra options>
 rem A package goes to -LE (the no-packages inspectors are packages named .dll), its dcp to -LN.
-rem They contain the RTL (and VCL) implicitly: W1033 is expected for each of those units.
+rem They contain the RTL implicitly: W1033 is expected for each of those units.
 :dcc
 set "DCUDIR=%ROOT%dcu\%~5"
 if not exist "%~4" mkdir "%~4"

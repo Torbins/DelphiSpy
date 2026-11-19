@@ -233,11 +233,19 @@ foreach ($v in $variants) {
         Check 'wrong-bitness injector ok' $r.ok $false
         CheckLike 'wrong-bitness injector error' $r.error "*use $($v.Arch)\DelphiSpyInject.exe*"
 
-        # Editing
+        # Editing. The no-packages inspector links no VCL: it reads the protected
+        # TControl and TWinControl properties, but can't set them.
+        $noPkg = [bool]$v.Memory
         $r = Inspect $v.Arch $ok
         Check 'Caption scope' (Prop $r 'Caption').scope 'published'
         Check 'Caption editable' (Prop $r 'Caption').editable $true
         Check 'Text scope (TControl, protected)' (Prop $r 'Text').scope 'protected'
+        Check 'Text value (protected)' (Prop $r 'Text').value 'OK'
+        Check 'Text editable' (Prop $r 'Text').editable (-not $noPkg)
+        Check 'AutoSize value (TControl, protected)' (Prop $r 'AutoSize').value 'False'
+        Check 'AutoSize scope' (Prop $r 'AutoSize').scope 'protected'
+        Check 'BevelKind value (TWinControl, protected)' (Prop $r 'BevelKind').value 'bkNone'
+        Check 'BevelKind editable' (Prop $r 'BevelKind').editable (-not $noPkg)
         Check 'ClientWidth scope (TControl, public)' (Prop $r 'ClientWidth').scope 'public'
         Check 'Showing editable' (Prop $r 'Showing').editable $false
         Check 'Name editable' (Prop $r 'Name').editable $false
@@ -255,8 +263,9 @@ foreach ($v in $variants) {
             CheckLike 'field-written Hint error' $e.error '*memory manager*'
         }
         # The target's setter stores the string; the guarded inspector hands it a
-        # copy that looks like a literal. Unpublished, the inspector's code stores it.
-        $styleEditable = ((Prop $r 'StyleName').scope -eq 'published') -or $hintEditable
+        # copy that looks like a literal. The package inspector sets it through
+        # the target's VCL, the no-packages one through RTTI.
+        $styleEditable = $true
         Check 'StyleName editable' (Prop $r 'StyleName').editable $styleEditable
         if ($styleEditable) {
             # Delphi 10.4 recreates the window: go on with the reply's window
@@ -273,8 +282,14 @@ foreach ($v in $variants) {
         Check 'set Caption text' $s.control.text 'Changed'
         Check 'set Caption window text' ([Win]::FindChild($form, 'TButton', 'Changed').ToInt64() -eq $s.control.hwnd) $true
 
-        $s = SetProp $v.Arch $s 'Text' 'Via Text'
-        Check 'set protected Text' ([Win]::FindChild($form, 'TButton', 'Via Text').ToInt64() -eq $s.control.hwnd) $true
+        if ($noPkg) {
+            $e = SetProp $v.Arch $s 'Text' 'Via Text'
+            CheckLike 'protected Text error' $e.error '*Text is protected*'
+        }
+        else {
+            $s = SetProp $v.Arch $s 'Text' 'Via Text'
+            Check 'set protected Text' ([Win]::FindChild($form, 'TButton', 'Via Text').ToInt64() -eq $s.control.hwnd) $true
+        }
         $s = SetProp $v.Arch $s 'ClientWidth' '120'
         Check 'set public ClientWidth' $s.control.bounds.width 120
         $s = SetProp $v.Arch $s 'Width' ' 110 '
@@ -422,6 +437,19 @@ foreach ($v in $variants) {
         Check 'set label Color by number' (Prop $s 'Color').value '$00112233'
         $e = SetProp $v.Arch $s 'Color' 'clNoSuchColor'
         CheckLike 'bad color error' $e.error '*is not a color*'
+
+        # Shortcut names (TShortCut), as Vcl.Menus writes them
+        $r = Inspect $v.Arch (Child $form 'THotKey' $null)
+        Check 'hot key name' $r.control.name 'hkSave'
+        Check 'HotKey value' (Prop $r 'HotKey').value 'Ctrl+S'
+        $s = SetProp $v.Arch $r 'HotKey' 'Alt+F4'
+        Check 'set HotKey' (Prop $s 'HotKey').value 'Alt+F4'
+        # From Delphi 12 on, Vcl.Menus writes Ctrl before Shift
+        $twoModifiers = if ([int]$v.Dir.Substring(0, 3) -ge 290) { 'Ctrl+Shift+Del' } else { 'Shift+Ctrl+Del' }
+        $s = SetProp $v.Arch $s 'HotKey' 'Shift+Ctrl+Del'
+        Check 'set HotKey with two modifiers' (Prop $s 'HotKey').value $twoModifiers
+        $e = SetProp $v.Arch $s 'HotKey' 'Ctrl+NoSuchKey'
+        CheckLike 'bad shortcut error' $e.error '*is not a shortcut*'
 
         Start-Sleep -Milliseconds 300
         Check 'target exited' $proc.HasExited $false

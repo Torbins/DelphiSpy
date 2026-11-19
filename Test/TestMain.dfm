@@ -136,6 +136,14 @@ object frmTest: TfrmTest
       Align = alClient
     end
   end
+  object hkSave: THotKey
+    Left = 350
+    Top = 16
+    Width = 90
+    Height = 23
+    HotKey = 16467
+    TabOrder = 10
+  end
   object sbMain: TStatusBar
     Left = 0
     Top = 341

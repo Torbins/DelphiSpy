@@ -17,8 +17,10 @@ unit DelphiSpy.Members;
   reached. Subcomponents (TLabeledEdit.EditLabel) are.
 
   Objects show their published and public properties, the control its
-  published properties and public record properties (records can't be
-  published), or all its public properties with AllPublicOfControl.
+  published properties, public record properties (records can't be
+  published) and the public properties registered with
+  RegisterPublicOfControl, or all its public properties with
+  AllPublicOfControl.
   Published properties come from RTTI, public ones from extended RTTI
   (System.Rtti), which the RTL, VCL and FMX have for public properties and
   for record fields. Public getters that change the object
@@ -101,6 +103,9 @@ procedure RegisterItemList(const ClassName: string; const Count: TFunc<TObject, 
 procedure RegisterSkippedProperty(const ClassName, PropName: string);
 // ObjectSummary of the instances of the class named ClassName
 procedure RegisterSummary(const ClassName: string; const Summary: TFunc<TObject, string>);
+// A public property that ControlMembers lists for the controls that have it,
+// though it isn't a record
+procedure RegisterPublicOfControl(const PropName: string);
 
 const
   MaxValueLength = 300;
@@ -141,6 +146,7 @@ var
   ItemLists: TArray<TItemList>;
   SkippedProperties: TArray<TSkippedProperty>;
   Summaries: TArray<TSummary>;
+  PublicOfControl: TArray<string>;
 
 procedure RegisterItemList(const ClassName: string; const Count: TFunc<TObject, Integer>;
   const Item: TFunc<TObject, Integer, TObject>);
@@ -169,6 +175,21 @@ begin
   Entry.ClassName := ClassName;
   Entry.Summary := Summary;
   Summaries := Summaries + [Entry];
+end;
+
+procedure RegisterPublicOfControl(const PropName: string);
+begin
+  PublicOfControl := PublicOfControl + [PropName];
+end;
+
+function IsPublicOfControl(const PropName: string): Boolean;
+var
+  Name: string;
+begin
+  for Name in PublicOfControl do
+    if SameText(Name, PropName) then
+      Exit(True);
+  Result := False;
 end;
 
 { Summaries }
@@ -698,9 +719,10 @@ begin
   end;
 end;
 
-// Public record properties, with AllKinds all public properties but events;
-// none that IsSkipped
-procedure AddPublic(var List: TArray<TMember>; Obj: TObject; AllKinds: Boolean);
+// Public record properties, with AllKinds all public properties but events,
+// with OfControl also those registered with RegisterPublicOfControl; none
+// that IsSkipped
+procedure AddPublic(var List: TArray<TMember>; Obj: TObject; AllKinds: Boolean; OfControl: Boolean = False);
 var
   ObjType: TRttiType;
   Prop: TRttiProperty;
@@ -717,7 +739,7 @@ begin
     if (Prop.Visibility = mvPublic) and Prop.IsReadable and (Prop is TRttiInstanceProperty) and
       (Prop.PropertyType <> nil) and (IndexOfName(List, Prop.Name) < 0) and not IsSkipped(Obj, Prop.Name) and
       ((Prop.PropertyType.TypeKind in [tkRecord, tkMRecord]) or
-      (AllKinds and (Prop.PropertyType.TypeKind <> tkMethod))) then
+      ((AllKinds or (OfControl and IsPublicOfControl(Prop.Name))) and (Prop.PropertyType.TypeKind <> tkMethod))) then
     begin
       M := Default(TMember);
       M.Name := Prop.Name;
@@ -781,7 +803,7 @@ begin
     M.Extra := Extra;
     Result := Result + [M];
   end;
-  AddPublic(Result, Ctrl, AllPublicOfControl);
+  AddPublic(Result, Ctrl, AllPublicOfControl, True);
   SortByName(Result);
 end;
 

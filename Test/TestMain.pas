@@ -24,6 +24,7 @@ type
     tvItems: TTreeView;
     pnlImageHost: TPanel;
     imgIcon: TImage;
+    hkSave: THotKey;
     procedure FormCreate(Sender: TObject);
     procedure btnOkClick(Sender: TObject);
     procedure actSaveExecute(Sender: TObject);
