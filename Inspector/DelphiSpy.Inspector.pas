@@ -28,7 +28,7 @@ unit DelphiSpy.Inspector;
   list paths that select their control in control.paths.
 
   Op "idle" replies once the target is idle (DelphiSpy.IdleWait), within
-  "timeout" ms, through DelphiSpyInject.exe only.
+  "timeout" ms.
   Op "input" posts a click, text or keys to the control (DelphiSpy.Input),
   and replies once they were processed and the target is idle again.
 
@@ -537,9 +537,8 @@ begin
       Exit(FormsReply);
     if SameText(Op, 'pick') then
       Exit(PickReply(Request));
-    // DelphiSpyRequest handles it, if it comes through the injector
     if SameText(Op, 'idle') then
-      Exit(ErrorReport(IdleOverNetworkError));
+      Exit(IdleReply(Request, Application));
     if not SameText(Op, 'get') and not SameText(Op, 'set') and not SameText(Op, 'children') and
       not SameText(Op, 'value') and not SameText(Op, 'input') then
       Exit(ErrorReport(Format('Unknown request op "%s"; use "get", "set", "value", "children", "input", ' +
@@ -631,22 +630,21 @@ end;
 procedure DelphiSpyRequest(Wnd: HWND; Request: PAnsiChar; ReplyWnd: HWND); stdcall;
 var
   Json: string;
+  Saved: TDeferredReply;
 begin
-  RequestReplyWnd := ReplyWnd;
+  // Ops "idle" and "input" reply later, once the target is idle
+  Saved := DeferredReply;
+  DeferredReply := WindowReply(ReplyWnd);
   try
-    // Replies later, once the target is idle
-    if HandleIdleRequest(RequestText(UTF8ToString(Request)), ReplyWnd,
-      function: TObject
-      begin
-        Result := Application;
-      end) then
-      Exit;
-    Json := RequestReply(Wnd, UTF8ToString(Request));
-  except
-    Json := ErrorReport(ExceptionText);
+    try
+      Json := RequestReply(Wnd, UTF8ToString(Request));
+    except
+      Json := ErrorReport(ExceptionText);
+    end;
+  finally
+    DeferredReply := Saved;
   end;
-  RequestReplyWnd := 0;
-  // Empty if the reply comes later (op "input")
+  // Empty if the reply comes later
   if Json <> '' then
     SendReply(ReplyWnd, Json);
 end;

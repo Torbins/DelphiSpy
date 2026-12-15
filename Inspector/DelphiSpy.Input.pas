@@ -26,10 +26,9 @@ unit DelphiSpy.Input;
 
   A control that is hidden or disabled (or whose parent is) gets no input,
   as with real input; "force": true sends it anyway. With "wait" (true by
-  default) and through DelphiSpyInject.exe, the reply comes once the input
-  has been processed and the target is idle again (DelphiSpy.IdleWait,
-  "timeout" in ms); over the network, and with "wait": false, as soon as the
-  messages are posted. }
+  default), the reply comes once the input has been processed and the target
+  is idle again (DelphiSpy.IdleWait, "timeout" in ms); with "wait": false, as
+  soon as the messages are posted. }
 
 interface
 
@@ -54,7 +53,7 @@ type
   end;
 
 // Op "input": posts the input and returns the reply, or '' if the reply
-// comes later (DelphiSpy.IdleWait.RequestReplyWnd)
+// comes later (DelphiSpy.IdleWait.DeferredReply)
 function InputReply(const Target: TInputTarget; Request: TJSONObject): string;
 
 implementation
@@ -495,11 +494,11 @@ begin
     AddInt(Reply, 'posted', Poster.Count);
     if FocusError <> '' then
       AddStr(Reply, 'focusError', FocusError);
-    if Wait and (RequestReplyWnd <> 0) then
+    if Wait and DeferredReply.CanDefer then
     begin
       // The wait's message comes after the input: the reply, after the input
       // was processed and the target is idle again
-      StartIdleWait(Target.App, RequestReplyWnd, Timeout, Reply, 'The input was posted, but t');
+      StartIdleWait(Target.App, DeferredReply, Timeout, Reply, 'The input was posted, but t');
       Reply := nil;
       Exit('');
     end;

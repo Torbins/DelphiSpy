@@ -158,6 +158,12 @@ echo {"op":"set","address":"$02A41B20","property":"Caption","value":"Save all"} 
 
 `--server` picks the server whose description (`TestTarget.exe, PID 1234, TESTPC`) or address contains the text, or by its number in the list. The exit code is 0 if every reply has `"ok":true`.
 
+Ops `idle` and `input` work over the network too, and reply once the application is idle (see [Waiting for the target to be idle](#waiting-for-the-target-to-be-idle) and [Input](#input)): the server sends the reply when it is ready, and the client, which waits for the reply with the request's id, waits as long as the request's `"timeout"` plus 5 seconds if that is longer than its own `--timeout`:
+
+```bat
+echo {"op":"input","path":"//btnSave","click":"left","timeout":30000} | bin\DelphiSpyRemote.exe --server "PID 1234," --request -
+```
+
 ## CLI / scripting
 
 `bin\DelphiSpyCli.exe` is the easiest way in. It finds the target itself, runs the `DelphiSpyInject.exe` that matches the target's bitness (`bin\x86` or `bin\x64`), and prints the JSON reply. The exit code is 0 if every reply has `"ok":true`.
@@ -252,13 +258,13 @@ echo {"op":"set","address":"$02A41B20","property":"Panels[0].Text","value":"Read
 
 ### Waiting for the target to be idle
 
-Op `idle`, with `"timeout"` in ms (default 10000), replies once the target is idle, in the sense of its framework: its message loop found no message waiting and called `Application.OnIdle` (VCL `TApplication.Idle`, FireMonkey `TApplication.DoIdle`). It works for VCL targets with and without runtime packages and for FireMonkey ones, through `DelphiSpyInject.exe` only (not over the network). The injector's `--timeout` must leave room for the wait:
+Op `idle`, with `"timeout"` in ms (default 10000), replies once the target is idle, in the sense of its framework: its message loop found no message waiting and called `Application.OnIdle` (VCL `TApplication.Idle`, FireMonkey `TApplication.DoIdle`). It works for VCL targets with and without runtime packages and for FireMonkey ones, through `DelphiSpyInject.exe` and over the network (`DelphiSpyRemote.exe` waits long enough by itself). The injector's `--timeout` must leave room for the wait:
 
 ```bat
 echo {"op":"idle","timeout":10000} | bin\x86\DelphiSpyInject.exe --hwnd 1715004 --timeout 15000 --request -
 ```
 
-How (`Inspector\DelphiSpy.IdleWait.pas`): the inspector replies "pending" at once (the injector keeps waiting for the real reply) and posts a message to a message-only window of its own. Once that message is received, everything queued before it has been handled; the next idle that begins after it, and the OnIdle handler of that idle having returned, mean the target is idle. `Application.OnIdle` is wrapped meanwhile by a link that calls the application's handler; an idle whose handler was running when the message arrived (a handler that calls `Application.ProcessMessages`) doesn't count. The application's handler gets its place back once no one waits; if the application assigns `OnIdle` during a wait (a `TApplicationEvents` created, a handler that chains to the one it found), the link wraps the new one, and links stay valid for handlers that chain to them. Several waits may run at once.
+How (`Inspector\DelphiSpy.IdleWait.pas`): the reply comes later, when the target is idle. Through `DelphiSpyInject.exe` the inspector replies "pending" at once, and the injector keeps waiting for the real reply; over the network the server sends it when it is ready. Meanwhile the inspector posts a message to a message-only window of its own. Once that message is received, everything queued before it has been handled; the next idle that begins after it, and the OnIdle handler of that idle having returned, mean the target is idle. `Application.OnIdle` is wrapped meanwhile by a link that calls the application's handler; an idle whose handler was running when the message arrived (a handler that calls `Application.ProcessMessages`) doesn't count. The application's handler gets its place back once no one waits; if the application assigns `OnIdle` during a wait (a `TApplicationEvents` created, a handler that chains to the one it found), the link wraps the new one, and links stay valid for handlers that chain to them. Several waits may run at once.
 
 The reply is `{"ok":true,"idle":true,"waitedMs":N}`, or after the timeout `"ok":false` with `"timeout":true` and `"messageReceived"`: false if the target's message loop never got to the posted message (it is busy without pumping messages). Not idle in this sense: a modal loop that doesn't call `OnIdle` (a Windows message box, a menu being tracked, a window being dragged).
 
@@ -276,9 +282,9 @@ Op `input` sends simple input to its control (`Inspector\DelphiSpy.Input.pas`), 
 echo {"op":"input","path":"//edtName","text":"John"} | bin\x86\DelphiSpyInject.exe --hwnd 1715004 --timeout 15000 --request -
 ```
 
-The messages are posted from inside the target, on its GUI thread, as the input would arrive: no window has to be in the foreground, the mouse doesn't move, and a locked or disconnected session is fine. The state of the modifier keys and mouse buttons (what `GetKeyState` returns while the messages are processed) is set by steps posted in between to a window of the inspector. Over the network the input works too, but the reply comes as soon as it is posted.
+The messages are posted from inside the target, on its GUI thread, as the input would arrive: no window has to be in the foreground, the mouse doesn't move, and a locked or disconnected session is fine. The state of the modifier keys and mouse buttons (what `GetKeyState` returns while the messages are processed) is set by steps posted in between to a window of the inspector. Over the network the input works the same.
 
-The reply has `input` (the kind), `address`, `posted` (messages posted) and `focusError` if the control couldn't be focused; with `"wait"` (the default) and through `DelphiSpyInject.exe`, it comes once the input was processed and the target is idle again (as op `idle`, within `"timeout"` ms), with `idle` and `waitedMs`. `"force": true` sends input to a hidden or disabled control too, though a disabled window may still ignore it. Input can't reach a modal loop that isn't the application's own (a Windows message box), and it doesn't pass through low-level keyboard or mouse hooks, or `GetAsyncKeyState`.
+The reply has `input` (the kind), `address`, `posted` (messages posted) and `focusError` if the control couldn't be focused; with `"wait"` (the default), it comes once the input was processed and the target is idle again (as op `idle`, within `"timeout"` ms), with `idle` and `waitedMs`. `"force": true` sends input to a hidden or disabled control too, though a disabled window may still ignore it. Input can't reach a modal loop that isn't the application's own (a Windows message box), and it doesn't pass through low-level keyboard or mouse hooks, or `GetAsyncKeyState`.
 
 ### Control paths
 

@@ -368,9 +368,9 @@ end;
 function TRemoteClient.Request(const Json: string; Timeout: Cardinal): string;
 var
   Value: TJSONValue;
-  Id, Text: string;
+  Id, Text, Op: string;
   Start: TDateTime;
-  Remaining: Int64;
+  Remaining, Waits: Int64;
 begin
   if not FConnected then
     Exit(RemoteErrorJson('Not connected to a DelphiSpy server.'));
@@ -378,6 +378,15 @@ begin
   try
     if not (Value is TJSONObject) then
       Exit(RemoteErrorJson('The request is not a JSON object.'));
+    // Ops "idle" and "input" reply once the target is idle, within their
+    // "timeout" (10 s by default): wait a little longer than that
+    Op := TJSONObject(Value).GetValue<string>('op', '');
+    if SameText(Op, 'idle') or (SameText(Op, 'input') and TJSONObject(Value).GetValue<Boolean>('wait', True)) then
+    begin
+      Waits := TJSONObject(Value).GetValue<Int64>('timeout', 10000) + 5000;
+      if Waits > Timeout then
+        Timeout := Cardinal(Waits);
+    end;
     Id := IntToStr(AtomicIncrement(FNextId));
     TJSONObject(Value).AddPair('id', Id);
     TJSONObject(Value).AddPair('replyTo', FProfile.Identifier);

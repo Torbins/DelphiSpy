@@ -42,7 +42,7 @@ uses
   System.Tether.Manager, System.Tether.AppProfile,
   // The network adapter's implementation, as the IDE adds for TTetheringManager
   IPPeerClient, IPPeerServer,
-  DelphiSpy.Protocol, DelphiSpy.Report;
+  DelphiSpy.Protocol, DelphiSpy.Report, DelphiSpy.IdleWait;
 
 type
   TServer = class
@@ -149,6 +149,9 @@ var
   Client: TTetheringProfileInfo;
   Wnd: HWND;
   Pid: DWORD;
+  Json: string;
+  Saved: TDeferredReply;
+  Owner: TServer;
 begin
   if AResource.Hint <> DelphiSpyRequestDescription then
     Exit;
@@ -169,7 +172,26 @@ begin
     finally
       Value.Free;
     end;
-    SendReply(Client, Description, RequestReply(Wnd, Text));
+    // Ops "idle" and "input" reply later, once the target is idle: the client
+    // waits for the reply with the request's id
+    Saved := DeferredReply;
+    Owner := Self;
+    DeferredReply.Send :=
+      procedure(Reply: string)
+      begin
+        // Not if the server was stopped meanwhile
+        if Server = Owner then
+          Owner.SendReply(Client, Description, Reply);
+      end;
+    DeferredReply.Pending := nil;
+    try
+      Json := RequestReply(Wnd, Text);
+    finally
+      DeferredReply := Saved;
+    end;
+    // Empty if the reply comes later
+    if Json <> '' then
+      SendReply(Client, Description, Json);
   except
     // Never into the tethering thread that synchronized this call
   end;

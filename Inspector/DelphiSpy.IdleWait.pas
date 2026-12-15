@@ -7,9 +7,11 @@ unit DelphiSpy.IdleWait;
   called Application.OnIdle (VCL: TApplication.Idle, FireMonkey:
   TApplication.DoIdle).
 
-  The request replies "pending" (a WM_COPYDATA with
-  DelphiSpyCopyDataPendingMagic) at once, and its real reply later, from the
-  target's GUI thread; DelphiSpyInject.exe keeps waiting for it. Meanwhile:
+  The reply comes later, from the target's GUI thread, through DeferredReply:
+  through DelphiSpyInject.exe, which gets a "pending" reply at once (a
+  WM_COPYDATA with DelphiSpyCopyDataPendingMagic) and keeps waiting, or over
+  the network (DelphiSpy.ServerCore), where the client waits for the reply
+  with the request's id. Meanwhile:
 
   - A message is posted to a message-only window of the inspector. It comes
     after everything already in the queue that Windows hands out first
@@ -42,27 +44,38 @@ interface
 uses
   Winapi.Windows, System.SysUtils, System.JSON;
 
-// Op "idle" of Request (DelphiSpyRequest), with "timeout" in ms: sends the
-// pending reply and, later, the reply to ReplyWnd. False, doing nothing, for
-// other ops. FindApplication returns the target's TApplication, or nil.
-function HandleIdleRequest(const Request: string; ReplyWnd: HWND; const FindApplication: TFunc<TObject>): Boolean;
-// Starts a wait for Target (the TApplication) to be idle and sends the
-// pending reply to ReplyWnd, or the error reply. The idle reply gets the
-// pairs of Extra (owned), and its error messages start with Doing ('The
-// input was posted, but t'; '' for 'T').
-procedure StartIdleWait(Target: TObject; ReplyWnd: HWND; Timeout: Int64; Extra: TJSONObject; const Doing: string);
+type
+  // How the reply to a request is sent once it is ready, after the request
+  // was handled: through DelphiSpyInject.exe to its reply window, or over
+  // the network by DelphiSpy.ServerCore
+  TDeferredReply = record
+    Send: TProc<string>;
+    // Tells the caller that the reply comes later; may be nil
+    Pending: TProc;
+    function CanDefer: Boolean;
+  end;
+
+var
+  // How the request being handled can be replied to later; empty if it can't
+  DeferredReply: TDeferredReply;
+
+// The deferred reply to the reply window of DelphiSpyInject.exe
+// (DelphiSpyRequest), which is told that it comes later
+function WindowReply(ReplyWnd: HWND): TDeferredReply;
+// Op "idle", with "timeout" in ms: starts the wait and returns '', the reply
+// coming through DeferredReply; or returns an error reply. App is the
+// target's TApplication, or nil.
+function IdleReply(Request: TJSONObject; App: TObject): string;
+// Starts a wait for Target (the TApplication) to be idle and tells Reply
+// that its reply comes later, or sends it the error reply. The idle reply
+// gets the pairs of Extra (owned), and its error messages start with Doing
+// ('The input was posted, but t'; '' for 'T').
+procedure StartIdleWait(Target: TObject; const Reply: TDeferredReply; Timeout: Int64; Extra: TJSONObject;
+  const Doing: string);
 // The TApplication that owns one of Forms (as Application.CreateForm makes
 // it), or nil
 function ApplicationOf(const Forms: TArray<TObject>): TObject;
 
-var
-  // The reply window of the request being handled (DelphiSpyRequest); 0 for
-  // requests over the network, which can't be replied to later
-  RequestReplyWnd: HWND;
-
-const
-  IdleOverNetworkError = 'Op "idle" works through DelphiSpyInject.exe only: it replies once the target is ' +
-    'idle, which a request over the network can''t wait for.';
 
 implementation
 
@@ -87,7 +100,7 @@ type
 
   TWaiter = class
     Id: Cardinal;
-    ReplyWnd: HWND;
+    Send: TProc<string>;
     Started, Deadline: UInt64;
     // The posted message arrived, when IdleCount was Mark
     Received: Boolean;
@@ -214,7 +227,7 @@ begin
     end;
   end;
   try
-    SendReply(Waiter.ReplyWnd, Json);
+    Waiter.Send(Json);
   finally
     Waiter.Free;
   end;
@@ -394,6 +407,11 @@ end;
 
 { Requests }
 
+function TDeferredReply.CanDefer: Boolean;
+begin
+  Result := Assigned(Send);
+end;
+
 procedure SendPending(ReplyWnd: HWND);
 var
   Data: TCopyDataStruct;
@@ -403,6 +421,20 @@ begin
   Data.cbData := 0;
   Data.lpData := nil;
   SendMessageTimeout(ReplyWnd, WM_COPYDATA, 0, LPARAM(@Data), SMTO_ABORTIFHUNG, DelphiSpyReplyTimeout, @Res);
+end;
+
+function WindowReply(ReplyWnd: HWND): TDeferredReply;
+begin
+  Result.Send :=
+    procedure(Json: string)
+    begin
+      SendReply(ReplyWnd, Json);
+    end;
+  Result.Pending :=
+    procedure
+    begin
+      SendPending(ReplyWnd);
+    end;
 end;
 
 function ApplicationOf(const Forms: TArray<TObject>): TObject;
@@ -424,7 +456,8 @@ begin
   Result := nil;
 end;
 
-procedure StartIdleWait(Target: TObject; ReplyWnd: HWND; Timeout: Int64; Extra: TJSONObject; const Doing: string);
+procedure StartIdleWait(Target: TObject; const Reply: TDeferredReply; Timeout: Int64; Extra: TJSONObject;
+  const Doing: string);
 var
   Waiter: TWaiter;
   Prefix: string;
@@ -451,7 +484,7 @@ begin
     Inc(NextId);
     Waiter := TWaiter.Create;
     Waiter.Id := NextId;
-    Waiter.ReplyWnd := ReplyWnd;
+    Waiter.Send := Reply.Send;
     Waiter.Extra := Extra;
     Extra := nil;
     Waiter.Doing := Prefix;
@@ -475,33 +508,22 @@ begin
         end;
     end;
     if Doing <> '' then
-      SendReply(ReplyWnd, ErrorReport(Doing + ExceptionText))
+      Reply.Send(ErrorReport(Doing + ExceptionText))
     else
-      SendReply(ReplyWnd, ErrorReport(ExceptionText));
+      Reply.Send(ErrorReport(ExceptionText));
     Exit;
   end;
-  SendPending(ReplyWnd);
+  if Assigned(Reply.Pending) then
+    Reply.Pending();
 end;
 
-function HandleIdleRequest(const Request: string; ReplyWnd: HWND; const FindApplication: TFunc<TObject>): Boolean;
-var
-  Value: TJSONValue;
-  Timeout: Int64;
+function IdleReply(Request: TJSONObject; App: TObject): string;
 begin
-  Value := TJSONObject.ParseJSONValue(Request);
-  try
-    Result := (Value is TJSONObject) and SameText(TJSONObject(Value).GetValue<string>('op', ''), 'idle');
-    if not Result then
-      Exit;
-    Timeout := TJSONObject(Value).GetValue<Int64>('timeout', DefaultTimeout);
-  finally
-    Value.Free;
-  end;
-  try
-    StartIdleWait(FindApplication(), ReplyWnd, Timeout, nil, '');
-  except
-    SendReply(ReplyWnd, ErrorReport(ExceptionText));
-  end;
+  if not DeferredReply.CanDefer then
+    Exit(ErrorReport('Op "idle" needs a reply that can come later: through DelphiSpyInject.exe or ' +
+      'DelphiSpy.Server.'));
+  StartIdleWait(App, DeferredReply, Request.GetValue<Int64>('timeout', DefaultTimeout), nil, '');
+  Result := '';
 end;
 
 initialization
