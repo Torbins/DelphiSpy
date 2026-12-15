@@ -617,14 +617,19 @@ begin
       Exit(FormsReply);
     if SameText(Op, 'pick') then
       Exit(PickReply(Request));
-    if not SameText(Op, 'get') and not SameText(Op, 'set') and not SameText(Op, 'children') then
-      Exit(ErrorReport(Format('Unknown request op "%s"; use "get", "set", "children", "forms" or "pick".', [Op])));
+    if not SameText(Op, 'get') and not SameText(Op, 'set') and not SameText(Op, 'children') and
+      not SameText(Op, 'value') then
+      Exit(ErrorReport(Format('Unknown request op "%s"; use "get", "set", "value", "children", "forms" or ' +
+        '"pick".', [Op])));
     if not TryStrToUInt64(Request.GetValue<string>('address', ''), Address) then
       Exit(ErrorReport('The request needs "address", the control.address of a report.'));
 
     Ctrl := FindLiveControl(Pointer(NativeUInt(Address)), Root);
     if Ctrl = nil then
       Exit(ErrorReport('The control no longer exists (it may have been destroyed). Pick it again.'));
+
+    if SameText(Op, 'value') then
+      Exit(ValueReply(Ctrl, Request));
 
     if SameText(Op, 'children') then
     begin

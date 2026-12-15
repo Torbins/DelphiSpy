@@ -52,6 +52,9 @@ function InspectorText: string;
 // Op "set": sets the member that "property" of Request names to "value".
 // Returns an error report, or '' and the "changed" object of the reply.
 function SetMember(Ctrl: TObject; Request: TJSONObject; out Changed: TJSONObject): string;
+// Op "value": the reply with the value of the member that "property" of
+// Request names, whole (reports shorten long values), or an error report
+function ValueReply(Ctrl: TObject; Request: TJSONObject): string;
 
 // The deepest window at a physical screen point, disabled ones included
 // (WindowFromPoint skips those), as DelphiSpy's finder resolves it. With
@@ -498,6 +501,30 @@ begin
   // Again: a record field's member holds the record as it was
   AddStr(Changed, 'newValue', Shorten(MemberText(FindMember(Ctrl, Name))));
   Result := '';
+end;
+
+function ValueReply(Ctrl: TObject; Request: TJSONObject): string;
+var
+  Name, Text: string;
+  Reply: TJSONObject;
+begin
+  Name := Request.GetValue<string>('property', '');
+  try
+    Text := MemberText(FindMember(Ctrl, Name));
+  except
+    // Also exceptions of the target's getter, which aren't the inspector's Exception
+    Exit(ErrorReport(Format('Cannot read %s: %s', [Name, ExceptionMessage])));
+  end;
+  Reply := TJSONObject.Create;
+  try
+    AddBool(Reply, 'ok', True);
+    AddStr(Reply, 'address', AddressText(Ctrl));
+    AddStr(Reply, 'property', Name);
+    AddStr(Reply, 'value', Text);
+    Result := Reply.ToJSON;
+  finally
+    Reply.Free;
+  end;
 end;
 
 function WindowAtPhysicalPoint(var Pt: TPoint; AtCursor: Boolean): HWND;

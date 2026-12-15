@@ -16,6 +16,9 @@ unit DelphiSpy.Inspector;
   of the control; "set" adds "changed" with the old and new value.
   DelphiSpy.Members and DelphiSpy.Properties decide what can be edited. Op "children" replies with
   just "address" and "children", the control's direct children.
+  Op "value" takes "property" too, and replies with just "address",
+  "property" and "value": the whole value, which reports shorten past 300
+  characters.
 
   Two ops need no address: "forms" replies with "forms", the target's forms
   (parentless windowed controls), and "pick" reports the control at the
@@ -430,14 +433,19 @@ begin
       Exit(FormsReply);
     if SameText(Op, 'pick') then
       Exit(PickReply(Request));
-    if not SameText(Op, 'get') and not SameText(Op, 'set') and not SameText(Op, 'children') then
-      Exit(ErrorReport(Format('Unknown request op "%s"; use "get", "set", "children", "forms" or "pick".', [Op])));
+    if not SameText(Op, 'get') and not SameText(Op, 'set') and not SameText(Op, 'children') and
+      not SameText(Op, 'value') then
+      Exit(ErrorReport(Format('Unknown request op "%s"; use "get", "set", "value", "children", "forms" or ' +
+        '"pick".', [Op])));
     if not TryStrToUInt64(Request.GetValue<string>('address', ''), Address) then
       Exit(ErrorReport('The request needs "address", the control.address of a report.'));
 
     Ctrl := FindLiveControl(Pointer(NativeUInt(Address)), Root);
     if Ctrl = nil then
       Exit(ErrorReport('The control no longer exists (it may have been destroyed). Pick it again.'));
+
+    if SameText(Op, 'value') then
+      Exit(ValueReply(Ctrl, Request));
 
     if SameText(Op, 'children') then
     begin

@@ -165,9 +165,11 @@ echo {"op":"set","address":"$02A41B20","property":"Caption","value":"Save all"} 
 bin\DelphiSpyCli.exe --process MyApp                                :: report of its first visible form
 bin\DelphiSpyCli.exe --process MyApp --caption "Customer*" --list --pretty
 bin\DelphiSpyCli.exe --pid 1234 --class TfrmOptions --set Caption=Options
+bin\DelphiSpyCli.exe --process MyApp --class TfrmMain --get Font.Size        :: prints just: 9
 bin\DelphiSpyCli.exe --class "Tfrm*Edit" --children
 bin\DelphiSpyCli.exe --at 800,600                                   :: the control at a screen point
 bin\DelphiSpyCli.exe --pid 1234 --address $02A41B20 --set Font.Size=12
+bin\DelphiSpyCli.exe --process MyApp --class TfrmMain --filter font --pretty   :: only the properties about fonts
 echo {"op":"get"} | bin\DelphiSpyCli.exe --process MyApp --request -
 ```
 
@@ -187,12 +189,13 @@ Action (one; without one, the target's report is printed):
 
 | Option | |
 |---|---|
+| `--get <property>` | Prints the value of one property, by its path (not case sensitive), as plain text: no JSON, the value whole (reports shorten values past 300 characters), and a line break. Errors go to stderr, prefixed with `Error:`, with exit code 1. |
 | `--list` | The forms that match, in `forms`, with `pid` and `process` added to each. |
 | `--set <property>=<value>` | Sets a property, by its path (`Caption`, `Font.Size`, `Panels[0].Text`). |
 | `--children` | The target's direct children. |
 | `--request <file \| ->` | Each line of a UTF-8 file, or of stdin, is a JSON request (see below); `address` is the target's unless the request names one. Each reply is printed on a line. |
 
-`--address <address>` acts on another control of the target's process, by an address from an earlier report (`control.address`, or one of `parents` and `children`). `--pretty` indents the JSON, `--timeout <ms>` sets how long the injector waits for the reply.
+`--address <address>` acts on another control of the target's process, by an address from an earlier report (`control.address`, or one of `parents` and `children`). `--filter <text>` keeps the properties whose path or value contains the text, not case sensitive, like the filter box of DelphiSpy.exe: `control.properties` becomes a flat list of every property that matches, members of object and record properties included (`Font.Size`, each without its own members), and `control.propertyFilter` gives the text. It applies to every report printed, also those of `--set` and `--request`. `--pretty` indents the JSON, `--timeout <ms>` sets how long the injector waits for the reply.
 
 `DelphiSpyInject.exe` itself takes a window handle, and must match the target's bitness:
 
@@ -214,6 +217,12 @@ Each entry of `control.parents`, and of the `children` lists in a report, has an
 
 ```bat
 echo {"op":"children","address":"$02A41B20"} | bin\x86\DelphiSpyInject.exe --hwnd 1715004 --request -
+```
+
+Op `value` takes `"property"` too, and replies with just `address`, `property` and `value`: the whole value of that property, which reports shorten past 300 characters (marking it `"truncated":true`). `DelphiSpyCli.exe --get` uses it:
+
+```bat
+echo {"op":"value","address":"$02A41B20","property":"Hint"} | bin\x86\DelphiSpyInject.exe --hwnd 1715004 --request -
 ```
 
 `"property"` is a property's path: its name, or for a member of an object or record property the names joined with `.`, and collection items as `[index]`:

@@ -5,32 +5,47 @@ program DelphiSpyCli;
   that matches the target's bitness (bin\x86 or bin\x64), and prints its JSON
   reply. Built as Win32.
 
-  Usage: DelphiSpyCli.exe <target> [<action>] [--address <address>] [--pretty] [--timeout <ms>]
+  Usage: DelphiSpyCli.exe <target> [<action>] [<options>]
 
   Target:
-    --process <name>   exe name of the process, with or without .exe
-    --pid <id>         process ID
-    --caption <text>   caption of a form
-    --class <name>     class name of a form (TfrmMain)
-    --at <x>,<y>       the control at a point, in physical screen pixels
+    --process <name>          exe name of the process, with or without .exe
+    --pid <id>                process ID
+    --caption <text>          caption of a form
+    --class <name>            class name of a form (TfrmMain)
+    --at <x>,<y>              the control at a point, in physical screen pixels
   Names, captions and classes take the wildcards * and ? and are not case
   sensitive. --process, --caption and --class, or --pid, --caption and --class,
   can be combined; the target is the first form that matches all of them,
   visible forms first. --at stands alone.
 
   Action (one; without one, the target's report is printed):
-    --list                   the forms that match, in "forms"
-    --set <property>=<value> sets a property (Caption, Font.Size, Panels[0].Text)
-    --children               the target's direct children
-    --request <file | ->     each line of a UTF-8 file, or of stdin, is a JSON
-                             request (see DelphiSpyRequest in
-                             Inspector\DelphiSpy.Inspector.pas); "address" is
-                             the target's unless the request names one. Each
-                             reply is printed on a line.
-  --address <address> acts on another control of the target's process: the
-  address of a control in an earlier report (control.address, parents, children).
+    --get <property>          prints the value of a property (Caption,
+                              Font.Size, Panels[0].Text) as plain text, whole,
+                              not as JSON; errors go to stderr
+    --set <property>=<value>  sets a property
+    --list                    the forms that match, in "forms"
+    --children                the target's direct children
+    --request <file | ->      each line of a UTF-8 file, or of stdin, is a JSON
+                              request (see DelphiSpyRequest in
+                              Inspector\DelphiSpy.Inspector.pas); "address" is
+                              the target's unless the request names one. Each
+                              reply is printed on a line.
 
-  Exit code 0 means every reply has "ok":true. }
+  Options:
+    --address <address>       acts on another control of the target's process:
+                              the address of a control in an earlier report
+                              (control.address, parents, children)
+    --filter <text>           keeps, in the reports printed, the properties
+                              whose path or value contains <text> (not case
+                              sensitive), as the filter of DelphiSpy.exe does:
+                              control.properties becomes a flat list of them,
+                              members of object and record properties included
+                              (Font.Size), and control.propertyFilter is <text>
+    --pretty                  indents the JSON
+    --timeout <ms>            how long the injector waits for the reply
+
+  Exit code 0 means every reply has "ok":true; with --get, that the value was
+  read. }
 
 {$APPTYPE CONSOLE}
 
@@ -49,30 +64,39 @@ uses
 
 const
   Usage =
-    'Usage: DelphiSpyCli.exe <target> [<action>] [--address <address>] [--pretty] [--timeout <ms>]'#13#10 +
-    #13#10 +
+    'Usage: DelphiSpyCli.exe <target> [<action>] [<options>]'#13#10 +
+    ''#13#10 +
     'Target:'#13#10 +
-    '  --process <name>    exe name of the process, with or without .exe'#13#10 +
-    '  --pid <id>          process ID'#13#10 +
-    '  --caption <text>    caption of a form'#13#10 +
-    '  --class <name>      class name of a form'#13#10 +
-    '  --at <x>,<y>        the control at a point, in physical screen pixels'#13#10 +
+    '  --process <name>          exe name of the process, with or without .exe'#13#10 +
+    '  --pid <id>                process ID'#13#10 +
+    '  --caption <text>          caption of a form'#13#10 +
+    '  --class <name>            class name of a form'#13#10 +
+    '  --at <x>,<y>              the control at a point, in physical screen pixels'#13#10 +
     'Names, captions and classes take the wildcards * and ?, and are not case sensitive.'#13#10 +
     '--process, --caption and --class, or --pid, --caption and --class, combine; the'#13#10 +
     'target is the first form that matches all of them, visible forms first.'#13#10 +
-    #13#10 +
+    ''#13#10 +
     'Action (without one, the report of the target is printed):'#13#10 +
-    '  --list                    the forms that match'#13#10 +
+    '  --get <property>          print the value of a property as plain text, not JSON'#13#10 +
     '  --set <property>=<value>  set a property: Caption, Font.Size, Panels[0].Text'#13#10 +
+    '  --list                    the forms that match'#13#10 +
     '  --children                the direct children of the target'#13#10 +
     '  --request <file | ->      JSON requests, one per line; "address" defaults to the target'#13#10 +
-    '--address <address> acts on another control of the process, from an earlier report.'#13#10 +
-    #13#10 +
+    ''#13#10 +
+    'Options:'#13#10 +
+    '  --address <address>       act on another control of the process, from an earlier report'#13#10 +
+    '  --filter <text>           keep the properties whose path or value contains <text>, as a'#13#10 +
+    '                            flat list (Font.Size included), like the filter of DelphiSpy.exe'#13#10 +
+    '  --pretty                  indent the JSON'#13#10 +
+    '  --timeout <ms>            how long to wait for the reply'#13#10 +
+    ''#13#10 +
     'Examples:'#13#10 +
     '  DelphiSpyCli.exe --process MyApp'#13#10 +
+    '  DelphiSpyCli.exe --process MyApp --class TfrmMain --get Caption'#13#10 +
     '  DelphiSpyCli.exe --pid 1234 --class TfrmOptions --set Caption=Options'#13#10 +
     '  DelphiSpyCli.exe --process MyApp --caption "Customer*" --list --pretty'#13#10 +
-    '  DelphiSpyCli.exe --at 800,600'#13#10;
+    '  DelphiSpyCli.exe --at 800,600'#13#10 +
+    '  DelphiSpyCli.exe --process MyApp --class TfrmMain --filter font --pretty'#13#10;
 
 type
   // A top-level window of a Delphi form
@@ -126,8 +150,8 @@ end;
 // The options this client knows, to catch typos
 procedure CheckArgs;
 const
-  WithValue: array[0..8] of string = ('process', 'pid', 'caption', 'class', 'at', 'set', 'request',
-    'address', 'timeout');
+  WithValue: array[0..10] of string = ('process', 'pid', 'caption', 'class', 'at', 'get', 'set',
+    'request', 'address', 'timeout', 'filter');
   Flags: array[0..3] of string = ('list', 'children', 'pretty', 'help');
 var
   I: Integer;
@@ -483,27 +507,91 @@ type
     Matches: Integer; // forms that matched
   end;
 
-procedure WriteOut(const Text: string);
+procedure WriteTo(Handle: DWORD; const Text: string);
 var
   Bytes: TBytes;
   Written: DWORD;
 begin
   Bytes := TEncoding.UTF8.GetBytes(Text + sLineBreak);
-  WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), Bytes[0], Length(Bytes), Written, nil);
+  WriteFile(GetStdHandle(Handle), Bytes[0], Length(Bytes), Written, nil);
 end;
 
-// Prints a JSON reply; returns whether it has "ok":true
+procedure WriteOut(const Text: string);
+begin
+  WriteTo(STD_OUTPUT_HANDLE, Text);
+end;
+
+// Keeps the properties of a report's control whose path or value contains
+// Filter, as DelphiSpy.exe's filter does: every one that matches, members of
+// object and record properties included, in a flat list, each without its
+// members
+procedure FilterProperties(Control: TJSONObject; const Filter: string);
+var
+  Kept: TJSONArray;
+  Text: string;
+
+  procedure Collect(Props: TJSONArray);
+  var
+    Element: TJSONValue;
+    Prop, Copied: TJSONObject;
+    Path: string;
+  begin
+    for Element in Props do
+    begin
+      if not (Element is TJSONObject) then
+        Continue;
+      Prop := TJSONObject(Element);
+      // Reports of older inspectors have names only
+      Path := Prop.GetValue<string>('path', Prop.GetValue<string>('name', ''));
+      if Pos(Text, AnsiLowerCase(Path + ' ' + Prop.GetValue<string>('value', ''))) > 0 then
+      begin
+        Copied := Prop.Clone as TJSONObject;
+        Copied.RemovePair('properties').Free;
+        Kept.AddElement(Copied);
+      end;
+      if Prop.GetValue('properties') is TJSONArray then
+        Collect(TJSONArray(Prop.GetValue('properties')));
+    end;
+  end;
+
+begin
+  if not (Control.GetValue('properties') is TJSONArray) then
+    Exit;
+  Text := AnsiLowerCase(Trim(Filter));
+  Kept := TJSONArray.Create;
+  try
+    Collect(TJSONArray(Control.GetValue('properties')));
+  except
+    Kept.Free;
+    raise;
+  end;
+  Control.RemovePair('properties').Free;
+  Control.AddPair('properties', Kept);
+  Control.AddPair('propertyFilter', Filter);
+end;
+
+// Prints a JSON reply, its properties filtered by --filter; returns whether
+// it has "ok":true
 function Print(const Json: string): Boolean;
 var
   Value: TJSONValue;
+  Filter: string;
+  Text: string;
 begin
   Value := TJSONObject.ParseJSONValue(Json);
   try
     Result := (Value is TJSONObject) and IsOk(TJSONObject(Value));
+    Text := Json;
+    if FindArg('filter', Filter) and (Trim(Filter) <> '') and (Value is TJSONObject) and
+      (TJSONObject(Value).GetValue('control') is TJSONObject) then
+    begin
+      FilterProperties(TJSONObject(TJSONObject(Value).GetValue('control')), Filter);
+      Text := Value.ToJSON;
+    end;
     if HasFlag('pretty') and (Value <> nil) then
       WriteOut(Value.Format(2))
     else
-      WriteOut(Json);
+      WriteOut(Text);
   finally
     Value.Free;
   end;
@@ -591,10 +679,10 @@ var
   Actions, Eq: Integer;
   FormWnd: HWND;
 begin
-  Actions := Ord(HasFlag('list')) + Ord(FindArg('set', Text)) + Ord(HasFlag('children')) +
-    Ord(FindArg('request', Text));
+  Actions := Ord(HasFlag('list')) + Ord(FindArg('get', Text)) + Ord(FindArg('set', Text)) +
+    Ord(HasFlag('children')) + Ord(FindArg('request', Text));
   if Actions > 1 then
-    raise ECliError.Create('Give one action: --list, --set, --children or --request.');
+    raise ECliError.Create('Give one action: --get, --set, --list, --children or --request.');
 
   if FindArg('at', Text) then
   begin
@@ -668,6 +756,29 @@ begin
     Exit;
   end;
 
+  // Op "value" gives the whole value; reports shorten long ones
+  if FindArg('get', Prop) then
+  begin
+    Request := TJSONObject.Create;
+    try
+      Request.AddPair('op', 'value');
+      Request.AddPair('address', Target.Address);
+      Request.AddPair('property', Prop);
+      Text := SendRequest(Target.Wnd, Request.ToJSON);
+    finally
+      Request.Free;
+    end;
+    Reply := ParseObject(Text);
+    try
+      if not IsOk(Reply) then
+        raise ECliError.Create(Reply.GetValue<string>('error', ''));
+      WriteOut(Reply.GetValue<string>('value', ''));
+    finally
+      Reply.Free;
+    end;
+    Exit(True);
+  end;
+
   Request := TJSONObject.Create;
   try
     Request.AddPair('address', Target.Address);
@@ -708,6 +819,7 @@ end;
 
 var
   Ok: Boolean;
+  Text: string;
 begin
   FoundForms := TObjectList<TJSONObject>.Create;
   try
@@ -724,7 +836,14 @@ begin
       Ok := Run;
     except
       on E: Exception do
-        Ok := Print(ErrorJson(E.Message));
+        if FindArg('get', Text) then
+        begin
+          // --get prints plain text: its errors don't go where the value would
+          WriteTo(STD_ERROR_HANDLE, 'Error: ' + E.Message);
+          Ok := False;
+        end
+        else
+          Ok := Print(ErrorJson(E.Message));
     end;
     if Ok then
       ExitCode := 0
