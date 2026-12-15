@@ -42,6 +42,7 @@ Output:
 
 ```
 bin\DelphiSpy.exe                       UI (Win32, no packages)
+bin\DelphiSpyCli.exe                    CLI client: finds the target, runs the right injector
 bin\DelphiSpyRemote.exe                 CLI client for applications that link DelphiSpy.Server
 bin\x86\  bin\x64\
     DelphiSpyInject.exe                 injector (also a CLI, see below)
@@ -157,6 +158,43 @@ echo {"op":"set","address":"$02A41B20","property":"Caption","value":"Save all"} 
 `--server` picks the server whose description (`TestTarget.exe, PID 1234, TESTPC`) or address contains the text, or by its number in the list. The exit code is 0 if every reply has `"ok":true`.
 
 ## CLI / scripting
+
+`bin\DelphiSpyCli.exe` is the easiest way in. It finds the target itself, runs the `DelphiSpyInject.exe` that matches the target's bitness (`bin\x86` or `bin\x64`), and prints the JSON reply. The exit code is 0 if every reply has `"ok":true`.
+
+```bat
+bin\DelphiSpyCli.exe --process MyApp                                :: report of its first visible form
+bin\DelphiSpyCli.exe --process MyApp --caption "Customer*" --list --pretty
+bin\DelphiSpyCli.exe --pid 1234 --class TfrmOptions --set Caption=Options
+bin\DelphiSpyCli.exe --class "Tfrm*Edit" --children
+bin\DelphiSpyCli.exe --at 800,600                                   :: the control at a screen point
+bin\DelphiSpyCli.exe --pid 1234 --address $02A41B20 --set Font.Size=12
+echo {"op":"get"} | bin\DelphiSpyCli.exe --process MyApp --request -
+```
+
+Target:
+
+| Option | |
+|---|---|
+| `--process <name>` | Exe name of the process, with or without `.exe`. |
+| `--pid <id>` | Process ID. |
+| `--caption <text>` | Caption of a form. |
+| `--class <name>` | Class name of a form (`TfrmMain`). |
+| `--at <x>,<y>` | The control at a point, in physical screen pixels. |
+
+Names, captions and classes take the wildcards `*` and `?`, match the whole text, and are not case sensitive. `--process`, `--caption` and `--class`, or `--pid`, `--caption` and `--class`, can be combined: the target is the first form that matches all of them, visible forms first (the forms of the process with the topmost window come first). With more than one match, the reply has `"matches"`, their number. `--at` stands alone. The forms come from op `forms`, so hidden forms are found too; without `--process` or `--pid`, though, only processes that have a window like the form are asked, which leaves out forms whose window isn't created yet.
+
+Action (one; without one, the target's report is printed):
+
+| Option | |
+|---|---|
+| `--list` | The forms that match, in `forms`, with `pid` and `process` added to each. |
+| `--set <property>=<value>` | Sets a property, by its path (`Caption`, `Font.Size`, `Panels[0].Text`). |
+| `--children` | The target's direct children. |
+| `--request <file \| ->` | Each line of a UTF-8 file, or of stdin, is a JSON request (see below); `address` is the target's unless the request names one. Each reply is printed on a line. |
+
+`--address <address>` acts on another control of the target's process, by an address from an earlier report (`control.address`, or one of `parents` and `children`). `--pretty` indents the JSON, `--timeout <ms>` sets how long the injector waits for the reply.
+
+`DelphiSpyInject.exe` itself takes a window handle, and must match the target's bitness:
 
 ```bat
 bin\x86\DelphiSpyInject.exe --hwnd 0x1A2B3C --x 800 --y 600    :: JSON to stdout, exit code 0 on success

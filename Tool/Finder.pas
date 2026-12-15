@@ -51,40 +51,13 @@ type
     procedure HideFrame;
   end;
 
-// Deepest visible child window at a screen point, including disabled ones
-// (WindowFromPoint skips those). Returns 0 for windows of this process.
-function WindowAtPoint(const Pt: TPoint): HWND;
-
 implementation
 
 uses
-  System.Math;
+  System.Math, DelphiSpy.InjectorExe;
 
 const
   FrameWidth = 3;
-
-function WindowAtPoint(const Pt: TPoint): HWND;
-var
-  Child: HWND;
-  ClientPt: TPoint;
-  Pid: DWORD;
-begin
-  Result := WindowFromPoint(Pt);
-  if Result = 0 then
-    Exit;
-  Result := GetAncestor(Result, GA_ROOT);
-  repeat
-    ClientPt := Pt;
-    ScreenToClient(Result, ClientPt);
-    Child := ChildWindowFromPointEx(Result, ClientPt, CWP_SKIPINVISIBLE or CWP_SKIPTRANSPARENT);
-    if (Child = 0) or (Child = Result) then
-      Break;
-    Result := Child;
-  until False;
-  GetWindowThreadProcessId(Result, Pid);
-  if Pid = GetCurrentProcessId then
-    Result := 0;
-end;
 
 { TFinderTool }
 

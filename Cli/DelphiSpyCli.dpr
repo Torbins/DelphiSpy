@@ -1,0 +1,736 @@
+program DelphiSpyCli;
+
+{ Command-line client of DelphiSpy: finds the target by process, form
+  caption or class, process ID or screen point, runs the DelphiSpyInject.exe
+  that matches the target's bitness (bin\x86 or bin\x64), and prints its JSON
+  reply. Built as Win32.
+
+  Usage: DelphiSpyCli.exe <target> [<action>] [--address <address>] [--pretty] [--timeout <ms>]
+
+  Target:
+    --process <name>   exe name of the process, with or without .exe
+    --pid <id>         process ID
+    --caption <text>   caption of a form
+    --class <name>     class name of a form (TfrmMain)
+    --at <x>,<y>       the control at a point, in physical screen pixels
+  Names, captions and classes take the wildcards * and ? and are not case
+  sensitive. --process, --caption and --class, or --pid, --caption and --class,
+  can be combined; the target is the first form that matches all of them,
+  visible forms first. --at stands alone.
+
+  Action (one; without one, the target's report is printed):
+    --list                   the forms that match, in "forms"
+    --set <property>=<value> sets a property (Caption, Font.Size, Panels[0].Text)
+    --children               the target's direct children
+    --request <file | ->     each line of a UTF-8 file, or of stdin, is a JSON
+                             request (see DelphiSpyRequest in
+                             Inspector\DelphiSpy.Inspector.pas); "address" is
+                             the target's unless the request names one. Each
+                             reply is printed on a line.
+  --address <address> acts on another control of the target's process: the
+  address of a control in an earlier report (control.address, parents, children).
+
+  Exit code 0 means every reply has "ok":true. }
+
+{$APPTYPE CONSOLE}
+
+uses
+  Winapi.Windows,
+  Winapi.TlHelp32,
+  System.SysUtils,
+  System.Classes,
+  System.Types,
+  System.IOUtils,
+  System.JSON,
+  System.Generics.Collections,
+  System.Generics.Defaults,
+  DelphiSpy.Protocol in '..\Common\DelphiSpy.Protocol.pas',
+  DelphiSpy.InjectorExe in '..\Common\DelphiSpy.InjectorExe.pas';
+
+const
+  Usage =
+    'Usage: DelphiSpyCli.exe <target> [<action>] [--address <address>] [--pretty] [--timeout <ms>]'#13#10 +
+    #13#10 +
+    'Target:'#13#10 +
+    '  --process <name>    exe name of the process, with or without .exe'#13#10 +
+    '  --pid <id>          process ID'#13#10 +
+    '  --caption <text>    caption of a form'#13#10 +
+    '  --class <name>      class name of a form'#13#10 +
+    '  --at <x>,<y>        the control at a point, in physical screen pixels'#13#10 +
+    'Names, captions and classes take the wildcards * and ?, and are not case sensitive.'#13#10 +
+    '--process, --caption and --class, or --pid, --caption and --class, combine; the'#13#10 +
+    'target is the first form that matches all of them, visible forms first.'#13#10 +
+    #13#10 +
+    'Action (without one, the report of the target is printed):'#13#10 +
+    '  --list                    the forms that match'#13#10 +
+    '  --set <property>=<value>  set a property: Caption, Font.Size, Panels[0].Text'#13#10 +
+    '  --children                the direct children of the target'#13#10 +
+    '  --request <file | ->      JSON requests, one per line; "address" defaults to the target'#13#10 +
+    '--address <address> acts on another control of the process, from an earlier report.'#13#10 +
+    #13#10 +
+    'Examples:'#13#10 +
+    '  DelphiSpyCli.exe --process MyApp'#13#10 +
+    '  DelphiSpyCli.exe --pid 1234 --class TfrmOptions --set Caption=Options'#13#10 +
+    '  DelphiSpyCli.exe --process MyApp --caption "Customer*" --list --pretty'#13#10 +
+    '  DelphiSpyCli.exe --at 800,600'#13#10;
+
+type
+  // A top-level window of a Delphi form
+  TFormWindow = record
+    Wnd: HWND;
+    Pid: DWORD;
+    ClassName, Caption: string;
+    Visible: Boolean;
+  end;
+
+  TFormWindowList = TList<TFormWindow>;
+
+  // A form found in a target, with the window its requests go through
+  TFoundForm = record
+    Form: TJSONObject; // owned by FoundForms
+    Via: HWND;
+    Order: Integer;
+  end;
+
+  ECliError = class(Exception);
+
+var
+  Timeout: string;
+  FoundForms: TObjectList<TJSONObject>;
+
+{ Arguments }
+
+function FindArg(const Name: string; out Value: string): Boolean;
+var
+  I: Integer;
+begin
+  for I := 1 to ParamCount - 1 do
+    if SameText(ParamStr(I), '--' + Name) then
+    begin
+      Value := ParamStr(I + 1);
+      Exit(True);
+    end;
+  Result := False;
+end;
+
+function HasFlag(const Name: string): Boolean;
+var
+  I: Integer;
+begin
+  for I := 1 to ParamCount do
+    if SameText(ParamStr(I), '--' + Name) then
+      Exit(True);
+  Result := False;
+end;
+
+// The options this client knows, to catch typos
+procedure CheckArgs;
+const
+  WithValue: array[0..8] of string = ('process', 'pid', 'caption', 'class', 'at', 'set', 'request',
+    'address', 'timeout');
+  Flags: array[0..3] of string = ('list', 'children', 'pretty', 'help');
+var
+  I: Integer;
+  Name, S: string;
+  Known: Boolean;
+begin
+  I := 1;
+  while I <= ParamCount do
+  begin
+    if not ParamStr(I).StartsWith('--') then
+      raise ECliError.CreateFmt('Unexpected argument "%s". Run with --help for the options.', [ParamStr(I)]);
+    Name := Copy(ParamStr(I), 3, MaxInt);
+    Known := False;
+    for S in WithValue do
+      if SameText(Name, S) then
+      begin
+        if I = ParamCount then
+          raise ECliError.CreateFmt('--%s needs a value.', [S]);
+        Known := True;
+        Inc(I);
+      end;
+    for S in Flags do
+      Known := Known or SameText(Name, S);
+    if not Known then
+      raise ECliError.CreateFmt('Unknown option --%s. Run with --help for the options.', [Name]);
+    Inc(I);
+  end;
+end;
+
+{ Matching }
+
+// Mask with * and ?, not case sensitive
+function MatchesWild(const Mask, Text: string): Boolean;
+var
+  M, T: string;
+
+  function Match(Mi, Ti: Integer): Boolean;
+  var
+    I: Integer;
+  begin
+    while Mi <= Length(M) do
+    begin
+      if M[Mi] = '*' then
+      begin
+        while (Mi <= Length(M)) and (M[Mi] = '*') do
+          Inc(Mi);
+        if Mi > Length(M) then
+          Exit(True);
+        for I := Ti to Length(T) do
+          if Match(Mi, I) then
+            Exit(True);
+        Exit(False);
+      end;
+      if (Ti > Length(T)) or ((M[Mi] <> '?') and (M[Mi] <> T[Ti])) then
+        Exit(False);
+      Inc(Mi);
+      Inc(Ti);
+    end;
+    Result := Ti > Length(T);
+  end;
+
+begin
+  M := AnsiUpperCase(Mask);
+  T := AnsiUpperCase(Text);
+  Result := Match(1, 1);
+end;
+
+function MatchesProcess(const Mask, ExeName: string): Boolean;
+begin
+  Result := MatchesWild(Mask, ExeName) or MatchesWild(Mask, ChangeFileExt(ExeName, ''));
+end;
+
+{ Windows and processes }
+
+function WindowClass(Wnd: HWND): string;
+var
+  Buffer: array[0..255] of Char;
+begin
+  SetString(Result, Buffer, GetClassName(Wnd, Buffer, Length(Buffer)));
+end;
+
+function WindowCaption(Wnd: HWND): string;
+var
+  Len: Integer;
+begin
+  Len := GetWindowTextLength(Wnd);
+  SetLength(Result, Len + 1);
+  SetLength(Result, GetWindowText(Wnd, PChar(Result), Len + 1));
+end;
+
+// Vcl.Controls gives each of its windows the property 'Delphi' + process id,
+// FireMonkey each form's window 'FIREMONKEY' + process id (from Delphi 13 on
+// + '_' + thread id). They are what DelphiSpyHook can inspect.
+function IsDelphiFormWindow(Wnd: HWND; Pid, Tid: DWORD): Boolean;
+begin
+  Result := (GetProp(Wnd, PChar(Format('Delphi%.8X', [Pid]))) <> 0) or
+    (GetProp(Wnd, PChar(Format('FIREMONKEY%.8X', [Pid]))) <> 0) or
+    (GetProp(Wnd, PChar(Format('FIREMONKEY%.8X_%.8X', [Pid, Tid]))) <> 0);
+end;
+
+function CollectWindow(Wnd: HWND; Param: LPARAM): BOOL; stdcall;
+var
+  Item: TFormWindow;
+  Tid: DWORD;
+begin
+  Tid := GetWindowThreadProcessId(Wnd, Item.Pid);
+  if (Item.Pid <> GetCurrentProcessId) and IsDelphiFormWindow(Wnd, Item.Pid, Tid) then
+  begin
+    Item.Wnd := Wnd;
+    Item.ClassName := WindowClass(Wnd);
+    Item.Caption := WindowCaption(Wnd);
+    Item.Visible := IsWindowVisible(Wnd);
+    TFormWindowList(Param).Add(Item);
+  end;
+  Result := True;
+end;
+
+// The top-level windows of Delphi forms of all processes, topmost first
+function DelphiFormWindows: TArray<TFormWindow>;
+var
+  List: TList<TFormWindow>;
+begin
+  List := TList<TFormWindow>.Create;
+  try
+    EnumWindows(@CollectWindow, LPARAM(List));
+    Result := List.ToArray;
+  finally
+    List.Free;
+  end;
+end;
+
+function ProcessNames: TDictionary<DWORD, string>;
+var
+  Snapshot: THandle;
+  Entry: TProcessEntry32;
+begin
+  Result := TDictionary<DWORD, string>.Create;
+  Snapshot := CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+  if Snapshot = INVALID_HANDLE_VALUE then
+    RaiseLastOSError;
+  try
+    Entry.dwSize := SizeOf(Entry);
+    if Process32First(Snapshot, Entry) then
+      repeat
+        Result.AddOrSetValue(Entry.th32ProcessID, Entry.szExeFile);
+      until not Process32Next(Snapshot, Entry);
+  finally
+    CloseHandle(Snapshot);
+  end;
+end;
+
+{ Requests }
+
+// Sends Request to the inspector in the process of Wnd
+function SendRequest(Wnd: HWND; const Request: string): string;
+var
+  Args: string;
+begin
+  try
+    Args := Format('--hwnd %d --request -', [NativeUInt(Wnd)]);
+    if Timeout <> '' then
+      Args := Args + ' --timeout ' + Timeout;
+    Result := RunInjector(InjectorFor(Wnd), Args, TEncoding.UTF8.GetBytes(Request));
+  except
+    on E: Exception do
+      Result := ErrorJson(E.Message);
+  end;
+end;
+
+function ParseObject(const Json: string): TJSONObject;
+var
+  Value: TJSONValue;
+begin
+  Value := TJSONObject.ParseJSONValue(Json);
+  if Value is TJSONObject then
+    Exit(TJSONObject(Value));
+  Value.Free;
+  raise ECliError.Create('Unexpected output from ' + DelphiSpyInjectExeName + ': ' + Json);
+end;
+
+function IsOk(Obj: TJSONObject): Boolean;
+begin
+  Result := Obj.GetValue<Boolean>('ok', False);
+end;
+
+{ Finding the target }
+
+type
+  TFilter = record
+    HasPid: Boolean;
+    Pid: DWORD;
+    Process, Caption, ClassName: string;
+    function Describe: string;
+    function WindowMatches(const Window: TFormWindow): Boolean;
+    function FormMatches(Form: TJSONObject): Boolean;
+  end;
+
+function TFilter.Describe: string;
+begin
+  Result := '';
+  if HasPid then
+    Result := Result + Format(', process ID %d', [Pid]);
+  if Process <> '' then
+    Result := Result + Format(', process "%s"', [Process]);
+  if Caption <> '' then
+    Result := Result + Format(', caption "%s"', [Caption]);
+  if ClassName <> '' then
+    Result := Result + Format(', class "%s"', [ClassName]);
+  Delete(Result, 1, 2);
+end;
+
+// Without a process, only processes with a window like the form are asked for
+// their forms. FireMonkey names a form's window class 'FM' + the form's class.
+function TFilter.WindowMatches(const Window: TFormWindow): Boolean;
+begin
+  Result := ((Caption = '') or MatchesWild(Caption, Window.Caption)) and
+    ((ClassName = '') or MatchesWild(ClassName, Window.ClassName) or
+     (Window.ClassName.StartsWith('FM') and MatchesWild(ClassName, Copy(Window.ClassName, 3, MaxInt))));
+end;
+
+function TFilter.FormMatches(Form: TJSONObject): Boolean;
+begin
+  Result := ((Caption = '') or MatchesWild(Caption, Form.GetValue<string>('caption', ''))) and
+    ((ClassName = '') or MatchesWild(ClassName, Form.GetValue<string>('className', '')));
+end;
+
+function ReadFilter: TFilter;
+var
+  S: string;
+begin
+  Result := Default(TFilter);
+  Result.HasPid := FindArg('pid', S);
+  if Result.HasPid then
+    Result.Pid := StrToUInt(S);
+  FindArg('process', Result.Process);
+  FindArg('caption', Result.Caption);
+  FindArg('class', Result.ClassName);
+  if Result.HasPid and (Result.Process <> '') then
+    raise ECliError.Create('Give --pid or --process, not both.');
+  if not Result.HasPid and (Result.Process = '') and (Result.Caption = '') and (Result.ClassName = '') then
+    raise ECliError.Create('Name a target: --process, --pid, --caption, --class or --at. Run with --help ' +
+      'for the options.');
+end;
+
+// The forms that match Filter, visible ones first. The error of the last
+// process that could not be asked goes to Error.
+function FindForms(const Filter: TFilter; out Error: string): TArray<TFoundForm>;
+const
+  VisibleFirst: array[0..1] of Boolean = (True, False);
+var
+  Windows: TArray<TFormWindow>;
+  Window: TFormWindow;
+  Names: TDictionary<DWORD, string>;
+  Pids: TList<DWORD>;
+  Pid: DWORD;
+  ExeName: string;
+  Found: TList<TFoundForm>;
+  Item: TFoundForm;
+  Reply, Form: TJSONObject;
+  Element: TJSONValue;
+  Tried: Integer;
+  Pass, Visible: Boolean;
+begin
+  Error := '';
+  Windows := DelphiFormWindows;
+  Pids := TList<DWORD>.Create;
+  Found := TList<TFoundForm>.Create;
+  Names := ProcessNames;
+  try
+    // The processes to ask, the one with the topmost window first
+    for Window in Windows do
+    begin
+      if Pids.Contains(Window.Pid) then
+        Continue;
+      if not Names.TryGetValue(Window.Pid, ExeName) then
+        ExeName := '';
+      if Filter.HasPid then
+        Pass := Window.Pid = Filter.Pid
+      else if Filter.Process <> '' then
+        Pass := MatchesProcess(Filter.Process, ExeName)
+      else
+        Pass := Filter.WindowMatches(Window);
+      if Pass then
+        Pids.Add(Window.Pid);
+    end;
+
+    for Pid in Pids do
+    begin
+      if not Names.TryGetValue(Pid, ExeName) then
+        ExeName := '';
+      // Any form window of the process will do; visible ones first
+      Tried := 0;
+      Reply := nil;
+      for Visible in VisibleFirst do
+        for Window in Windows do
+          if (Reply = nil) and (Window.Pid = Pid) and (Window.Visible = Visible) and (Tried < 3) then
+          begin
+            Inc(Tried);
+            Reply := ParseObject(SendRequest(Window.Wnd, '{"op":"forms"}'));
+            if not IsOk(Reply) then
+            begin
+              Error := Format('%s (PID %d): %s', [ExeName, Pid, Reply.GetValue<string>('error', '')]);
+              FreeAndNil(Reply);
+            end
+            else
+              Item.Via := Window.Wnd;
+          end;
+      if Reply = nil then
+        Continue;
+      try
+        if Reply.GetValue('forms') is TJSONArray then
+          for Element in TJSONArray(Reply.GetValue('forms')) do
+          begin
+            Form := Element as TJSONObject;
+            if not Filter.FormMatches(Form) then
+              Continue;
+            Form := Form.Clone as TJSONObject;
+            FoundForms.Add(Form);
+            Form.AddPair('pid', TJSONNumber.Create(Pid));
+            Form.AddPair('process', Reply.GetValue<string>('process.exe', ExeName));
+            Item.Form := Form;
+            Item.Order := Found.Count;
+            Found.Add(Item);
+          end;
+      finally
+        Reply.Free;
+      end;
+    end;
+
+    Found.Sort(TComparer<TFoundForm>.Construct(
+      function(const A, B: TFoundForm): Integer
+      begin
+        Result := Ord(not A.Form.GetValue<Boolean>('visible', True)) -
+          Ord(not B.Form.GetValue<Boolean>('visible', True));
+        if Result = 0 then
+          Result := A.Order - B.Order;
+      end));
+    Result := Found.ToArray;
+  finally
+    Names.Free;
+    Found.Free;
+    Pids.Free;
+  end;
+end;
+
+{ Main }
+
+type
+  TTarget = record
+    Wnd: HWND; // where requests go
+    Address: string;
+    Report: string; // the report of the target, if it was read already
+    Matches: Integer; // forms that matched
+  end;
+
+procedure WriteOut(const Text: string);
+var
+  Bytes: TBytes;
+  Written: DWORD;
+begin
+  Bytes := TEncoding.UTF8.GetBytes(Text + sLineBreak);
+  WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), Bytes[0], Length(Bytes), Written, nil);
+end;
+
+// Prints a JSON reply; returns whether it has "ok":true
+function Print(const Json: string): Boolean;
+var
+  Value: TJSONValue;
+begin
+  Value := TJSONObject.ParseJSONValue(Json);
+  try
+    Result := (Value is TJSONObject) and IsOk(TJSONObject(Value));
+    if HasFlag('pretty') and (Value <> nil) then
+      WriteOut(Value.Format(2))
+    else
+      WriteOut(Json);
+  finally
+    Value.Free;
+  end;
+end;
+
+function ReadInput(const Source: string): string;
+var
+  Input: THandle;
+  Buffer: array[0..4095] of Byte;
+  Count: DWORD;
+  Bytes: TBytes;
+begin
+  if Source <> '-' then
+    Bytes := TFile.ReadAllBytes(Source)
+  else
+  begin
+    // stdin may be a pipe, which has no size to ask for
+    Input := GetStdHandle(STD_INPUT_HANDLE);
+    while ReadFile(Input, Buffer, SizeOf(Buffer), Count, nil) and (Count > 0) do
+    begin
+      SetLength(Bytes, Length(Bytes) + Integer(Count));
+      Move(Buffer, Bytes[Length(Bytes) - Integer(Count)], Count);
+    end;
+  end;
+  Result := TEncoding.UTF8.GetString(Bytes);
+  if Result.StartsWith(#$FEFF) then
+    Delete(Result, 1, 1);
+end;
+
+// Physical screen coordinates: this process must not be scaled by Windows
+procedure BecomeDpiAware;
+type
+  TSetProcessDpiAwarenessContext = function(Value: THandle): BOOL; stdcall;
+const
+  DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = THandle(-4);
+var
+  SetContext: TSetProcessDpiAwarenessContext;
+begin
+  @SetContext := GetProcAddress(GetModuleHandle(user32), 'SetProcessDpiAwarenessContext');
+  if Assigned(SetContext) then
+    SetContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
+  else
+    SetProcessDPIAware;
+end;
+
+function TargetAtPoint(const Text: string): TTarget;
+var
+  Parts: TArray<string>;
+  Pt: TPoint;
+  Wnd: HWND;
+  Args: string;
+  Reply: TJSONObject;
+begin
+  Parts := Text.Split([',']);
+  if (Length(Parts) <> 2) or not TryStrToInt(Trim(Parts[0]), Pt.X) or not TryStrToInt(Trim(Parts[1]), Pt.Y) then
+    raise ECliError.CreateFmt('--at takes <x>,<y>, e.g. --at 800,600, not "%s".', [Text]);
+  Wnd := WindowAtPoint(Pt);
+  if Wnd = 0 then
+    raise ECliError.CreateFmt('There is no window at %d,%d.', [Pt.X, Pt.Y]);
+  Args := Format('--hwnd %d --x %d --y %d', [NativeUInt(Wnd), Pt.X, Pt.Y]);
+  if Timeout <> '' then
+    Args := Args + ' --timeout ' + Timeout;
+  Result.Report := RunInjector(InjectorFor(Wnd), Args, nil);
+  Reply := ParseObject(Result.Report);
+  try
+    if not IsOk(Reply) then
+      raise ECliError.Create(Reply.GetValue<string>('error', ''));
+    Result.Wnd := HWND(Reply.GetValue<Int64>('window.hwnd', Wnd));
+    Result.Address := Reply.GetValue<string>('control.address', '');
+    Result.Matches := 1;
+  finally
+    Reply.Free;
+  end;
+end;
+
+function Run: Boolean;
+var
+  Filter: TFilter;
+  Forms: TArray<TFoundForm>;
+  Found: TFoundForm;
+  Target: TTarget;
+  Error, Text, Line, Prop, Address: string;
+  List: TJSONArray;
+  Reply, Request: TJSONObject;
+  Actions, Eq: Integer;
+  FormWnd: HWND;
+begin
+  Actions := Ord(HasFlag('list')) + Ord(FindArg('set', Text)) + Ord(HasFlag('children')) +
+    Ord(FindArg('request', Text));
+  if Actions > 1 then
+    raise ECliError.Create('Give one action: --list, --set, --children or --request.');
+
+  if FindArg('at', Text) then
+  begin
+    if FindArg('pid', Line) or FindArg('process', Line) or FindArg('caption', Line) or FindArg('class', Line) then
+      raise ECliError.Create('--at stands alone: it can''t be combined with --process, --pid, --caption or --class.');
+    if HasFlag('list') then
+      raise ECliError.Create('--list lists forms; it doesn''t take --at.');
+    Target := TargetAtPoint(Text);
+  end
+  else
+  begin
+    Filter := ReadFilter;
+    Forms := FindForms(Filter, Error);
+    if HasFlag('list') then
+    begin
+      Reply := TJSONObject.Create;
+      try
+        Reply.AddPair('ok', TJSONBool.Create(True));
+        List := TJSONArray.Create;
+        Reply.AddPair('forms', List);
+        for Found in Forms do
+          List.AddElement(Found.Form.Clone as TJSONObject);
+        if (Forms = nil) and (Error <> '') then
+          Reply.AddPair('error', Error);
+        Exit(Print(Reply.ToJSON));
+      finally
+        Reply.Free;
+      end;
+    end;
+    if Forms = nil then
+    begin
+      Text := 'No form found for ' + Filter.Describe + '.';
+      if Error <> '' then
+        Text := Text + ' ' + Error;
+      raise ECliError.Create(Text);
+    end;
+    // The form's own window, unless it has none yet
+    Found := Forms[0];
+    FormWnd := HWND(Found.Form.GetValue<Int64>('hwnd', 0));
+    if (FormWnd <> 0) and IsWindow(FormWnd) then
+      Target.Wnd := FormWnd
+    else
+      Target.Wnd := Found.Via;
+    Target.Address := Found.Form.GetValue<string>('address', '');
+    Target.Report := '';
+    Target.Matches := Length(Forms);
+  end;
+
+  if FindArg('address', Address) then
+  begin
+    Target.Address := Address;
+    Target.Report := '';
+  end;
+
+  if FindArg('request', Text) then
+  begin
+    Result := True;
+    for Line in ReadInput(Text).Split([#10]) do
+    begin
+      if Trim(Line) = '' then
+        Continue;
+      Request := ParseObject(Trim(Line));
+      try
+        if Request.GetValue('address') = nil then
+          Request.AddPair('address', Target.Address);
+        Result := Print(SendRequest(Target.Wnd, Request.ToJSON)) and Result;
+      finally
+        Request.Free;
+      end;
+    end;
+    Exit;
+  end;
+
+  Request := TJSONObject.Create;
+  try
+    Request.AddPair('address', Target.Address);
+    if FindArg('set', Text) then
+    begin
+      Eq := Pos('=', Text);
+      if Eq < 2 then
+        raise ECliError.CreateFmt('--set takes <property>=<value>, e.g. --set Caption=Save, not "%s".', [Text]);
+      Prop := Copy(Text, 1, Eq - 1);
+      Request.AddPair('op', 'set');
+      Request.AddPair('property', Prop);
+      Request.AddPair('value', Copy(Text, Eq + 1, MaxInt));
+    end
+    else if HasFlag('children') then
+      Request.AddPair('op', 'children')
+    else if Target.Report <> '' then
+      Exit(Print(Target.Report))
+    else
+      Request.AddPair('op', 'get');
+    Text := SendRequest(Target.Wnd, Request.ToJSON);
+  finally
+    Request.Free;
+  end;
+
+  // How many forms matched, when it was a choice
+  if Target.Matches > 1 then
+  begin
+    Reply := ParseObject(Text);
+    try
+      Reply.AddPair('matches', TJSONNumber.Create(Target.Matches));
+      Text := Reply.ToJSON;
+    finally
+      Reply.Free;
+    end;
+  end;
+  Result := Print(Text);
+end;
+
+var
+  Ok: Boolean;
+begin
+  FoundForms := TObjectList<TJSONObject>.Create;
+  try
+    try
+      if (ParamCount = 0) or HasFlag('help') then
+      begin
+        WriteOut(Usage);
+        ExitCode := Ord(ParamCount = 0) * 2;
+        Exit;
+      end;
+      CheckArgs;
+      BecomeDpiAware;
+      FindArg('timeout', Timeout);
+      Ok := Run;
+    except
+      on E: Exception do
+        Ok := Print(ErrorJson(E.Message));
+    end;
+    if Ok then
+      ExitCode := 0
+    else
+      ExitCode := 1;
+  finally
+    FoundForms.Free;
+  end;
+end.

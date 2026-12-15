@@ -11,6 +11,7 @@ uses
   Vcl.Forms,
   DelphiSpy.Protocol in '..\Common\DelphiSpy.Protocol.pas',
   DelphiSpy.RemoteClient in '..\Common\DelphiSpy.RemoteClient.pas',
+  DelphiSpy.InjectorExe in '..\Common\DelphiSpy.InjectorExe.pas',
   Finder in 'Finder.pas',
   InjectRunner in 'InjectRunner.pas',
   MainForm in 'MainForm.pas' {frmMain},

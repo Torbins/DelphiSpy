@@ -5,7 +5,7 @@ interface
 uses
   Winapi.Windows, Winapi.Messages, System.SysUtils, System.Classes, System.Types, System.JSON,
   Vcl.Controls, Vcl.Forms, Vcl.StdCtrls, Vcl.ExtCtrls, Vcl.ComCtrls, Vcl.Graphics,
-  Finder, InjectRunner, DelphiSpy.RemoteClient;
+  Finder, InjectRunner, DelphiSpy.InjectorExe, DelphiSpy.RemoteClient;
 
 type
   TfrmMain = class(TForm)
@@ -535,8 +535,8 @@ begin
   end;
   ShowInfo('Inspecting ' + DescribeWindow(Wnd) + ' ...');
   Screen.Cursor := crHourGlass;
-  FRunner := TInjectRunner.Create(Format('"%s" --hwnd %d --x %d --y %d',
-    [Injector, NativeUInt(Wnd), ScreenPt.X, ScreenPt.Y]), RunnerDone);
+  FRunner := TInjectRunner.Create(Injector, Format('--hwnd %d --x %d --y %d',
+    [NativeUInt(Wnd), ScreenPt.X, ScreenPt.Y]), nil, RunnerDone);
 end;
 
 procedure TfrmMain.RunnerDone(Sender: TObject);
@@ -911,7 +911,7 @@ begin
   Result := True;
   ShowInfo('Sending to ' + DescribeWindow(Wnd) + ' ...');
   Screen.Cursor := crHourGlass;
-  FRunner := TInjectRunner.Create(Format('"%s" --hwnd %d --request -', [Injector, NativeUInt(Wnd)]),
+  FRunner := TInjectRunner.Create(Injector, Format('--hwnd %d --request -', [NativeUInt(Wnd)]),
     TEncoding.UTF8.GetBytes(Request.ToJSON), OnDone);
 end;
 

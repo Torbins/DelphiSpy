@@ -25,6 +25,7 @@ echo === Tool\DelphiSpyManifest.rc
 
 call :dcc "%BDS22%" dcc32 Tool\DelphiSpy.dpr                   "%BIN%"     tool-x86     ""       || goto :fail
 call :dcc "%BDS22%" dcc32 Remote\DelphiSpyRemote.dpr           "%BIN%"     remote-x86   ""       || goto :fail
+call :dcc "%BDS22%" dcc32 Cli\DelphiSpyCli.dpr                 "%BIN%"     cli-x86      ""       || goto :fail
 call :dcc "%BDS22%" dcc32 Inject\DelphiSpyInject.dpr           "%BIN%\x86" inject-x86   ""       || goto :fail
 call :dcc "%BDS22%" dcc64 Inject\DelphiSpyInject.dpr           "%BIN%\x64" inject-x64   ""       || goto :fail
 call :dcc "%BDS22%" dcc32 Hook\DelphiSpyHook.dpr               "%BIN%\x86" hook-x86     ""       || goto :fail
