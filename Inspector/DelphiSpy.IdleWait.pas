@@ -1,0 +1,471 @@
+unit DelphiSpy.IdleWait;
+
+{ Op "idle": replies once the target has processed what it had to do and
+  become idle, for UI automation, which must not send input while the
+  application is still busy with the previous one. "Idle" is what the
+  framework means by it: its message loop found no message waiting and
+  called Application.OnIdle (VCL: TApplication.Idle, FireMonkey:
+  TApplication.DoIdle).
+
+  The request replies "pending" (a WM_COPYDATA with
+  DelphiSpyCopyDataPendingMagic) at once, and its real reply later, from the
+  target's GUI thread; DelphiSpyInject.exe keeps waiting for it. Meanwhile:
+
+  - A message is posted to a message-only window of the inspector. It comes
+    after everything already in the queue that Windows hands out first
+    (sent and posted messages), and once it is received, the next idle
+    means that the queue was empty after it: input too, which comes after
+    posted messages.
+  - Application.OnIdle is wrapped by a link that calls the application's
+    handler, then counts the idle. Only an idle that began after the message
+    was received counts: one whose handler is running when the message
+    arrives (handlers that call Application.ProcessMessages) does not. The
+    reply is sent when that handler returns, so whatever the application
+    does in OnIdle (updating actions...) is done too. Links nested in each
+    other (an application that chains to the link it found) count once.
+  - A timer every CheckInterval ms gives up waiters past their "timeout"
+    (reply with "timeout":true), and wraps OnIdle again if the application
+    assigned it anew (a TApplicationEvents created meanwhile).
+
+  Once no one waits, OnIdle gets its handler back, unless the application
+  assigned another since; a link is never freed, since the application may
+  have kept it to chain to. The application object is reached by RTTI (its
+  OnIdle property), so this works for the VCL with and without packages and
+  for FireMonkey alike.
+
+  Not idle in this sense: a modal loop that doesn't call OnIdle (a Windows
+  message box, a menu being tracked, a window being moved), or input not
+  delivered to the thread yet. }
+
+interface
+
+uses
+  Winapi.Windows, System.SysUtils;
+
+// Op "idle" of Request (DelphiSpyRequest), with "timeout" in ms: sends the
+// pending reply and, later, the reply to ReplyWnd. False, doing nothing, for
+// other ops. FindApplication returns the target's TApplication, or nil.
+function HandleIdleRequest(const Request: string; ReplyWnd: HWND; const FindApplication: TFunc<TObject>): Boolean;
+// The TApplication that owns one of Forms (as Application.CreateForm makes
+// it), or nil
+function ApplicationOf(const Forms: TArray<TObject>): TObject;
+
+const
+  IdleOverNetworkError = 'Op "idle" works through DelphiSpyInject.exe only: it replies once the target is ' +
+    'idle, which a request over the network can''t wait for.';
+
+implementation
+
+uses
+  Winapi.Messages, System.Classes, System.Rtti, System.TypInfo, System.JSON, System.Generics.Collections,
+  DelphiSpy.Protocol, DelphiSpy.Target, DelphiSpy.Report;
+
+const
+  WM_DELPHISPY_IDLE = WM_APP + $5350;
+  CheckTimer = 1;
+  CheckInterval = 100;
+  DefaultTimeout = 10000;
+
+type
+  TIdleEvent = procedure(Sender: TObject; var Done: Boolean) of object;
+
+  // Wraps the OnIdle handler that was assigned when it was made
+  TIdleLink = class
+    Original: TMethod;
+    procedure Idle(Sender: TObject; var Done: Boolean);
+  end;
+
+  TWaiter = class
+    Id: Cardinal;
+    ReplyWnd: HWND;
+    Started, Deadline: UInt64;
+    // The posted message arrived, when IdleCount was Mark
+    Received: Boolean;
+    Mark: Int64;
+  end;
+
+var
+  Finalized: Boolean;
+  Context: TRttiContext;
+  Window: HWND;
+  App: TObject;
+  Waiters: TList<TWaiter>;
+  Links: TList<TIdleLink>;
+  // The link assigned to OnIdle, while someone waits
+  Active: TIdleLink;
+  // Idles begun; Depth: links running
+  IdleCount: Int64;
+  Depth: Integer;
+  NextId: Cardinal;
+
+{ OnIdle }
+
+function OnIdleProperty(Obj: TObject): TRttiProperty;
+var
+  ObjType: TRttiType;
+begin
+  Result := nil;
+  if Obj = nil then
+    Exit;
+  ObjType := Context.GetType(Obj.ClassType);
+  if ObjType <> nil then
+    Result := ObjType.GetProperty('OnIdle');
+  if (Result <> nil) and ((Result.PropertyType = nil) or (Result.PropertyType.TypeKind <> tkMethod) or
+    not Result.IsReadable or not Result.IsWritable) then
+    Result := nil;
+end;
+
+function GetOnIdle: TMethod;
+begin
+  Result := Default(TMethod);
+  OnIdleProperty(App).GetValue(App).ExtractRawData(@Result);
+end;
+
+procedure SetOnIdle(const Method: TMethod);
+var
+  Prop: TRttiProperty;
+  Value: TValue;
+begin
+  Prop := OnIdleProperty(App);
+  TValue.Make(@Method, Prop.PropertyType.Handle, Value);
+  Prop.SetValue(App, Value);
+end;
+
+function LinkMethod(Link: TIdleLink): TMethod;
+begin
+  Result.Code := @TIdleLink.Idle;
+  Result.Data := Link;
+end;
+
+function SameMethod(const A, B: TMethod): Boolean;
+begin
+  Result := (A.Code = B.Code) and (A.Data = B.Data);
+end;
+
+// Makes sure a link of ours is OnIdle
+procedure Install;
+var
+  Current: TMethod;
+  Link, Item: TIdleLink;
+begin
+  Current := GetOnIdle;
+  if (Active <> nil) and SameMethod(Current, LinkMethod(Active)) then
+    Exit;
+  // A link of an earlier wait that wraps this handler, or a new one
+  Link := nil;
+  for Item in Links do
+    if SameMethod(Item.Original, Current) then
+      Link := Item;
+  if Link = nil then
+  begin
+    Link := TIdleLink.Create;
+    Link.Original := Current;
+    Links.Add(Link);
+  end;
+  SetOnIdle(LinkMethod(Link));
+  Active := Link;
+end;
+
+// Gives OnIdle back its handler, unless the application assigned another
+procedure Uninstall;
+begin
+  if Active = nil then
+    Exit;
+  try
+    if SameMethod(GetOnIdle, LinkMethod(Active)) then
+      SetOnIdle(Active.Original);
+  finally
+    Active := nil;
+  end;
+end;
+
+{ Waiters }
+
+procedure Reply(Waiter: TWaiter; const Json: string);
+begin
+  Waiters.Remove(Waiter);
+  if Waiters.Count = 0 then
+  begin
+    KillTimer(Window, CheckTimer);
+    try
+      Uninstall;
+    except
+      // The reply must go out anyway
+    end;
+  end;
+  try
+    SendReply(Waiter.ReplyWnd, Json);
+  finally
+    Waiter.Free;
+  end;
+end;
+
+function Elapsed(Waiter: TWaiter): Int64;
+begin
+  Result := GetTickCount64 - Waiter.Started;
+end;
+
+procedure ReplyIdle(Waiter: TWaiter);
+var
+  Obj: TJSONObject;
+begin
+  Obj := TJSONObject.Create;
+  try
+    AddBool(Obj, 'ok', True);
+    AddBool(Obj, 'idle', True);
+    AddInt(Obj, 'waitedMs', Elapsed(Waiter));
+    Reply(Waiter, Obj.ToJSON);
+  finally
+    Obj.Free;
+  end;
+end;
+
+procedure ReplyTimeout(Waiter: TWaiter);
+var
+  Obj: TJSONObject;
+begin
+  Obj := TJSONObject.Create;
+  try
+    AddBool(Obj, 'ok', False);
+    if Waiter.Received then
+      AddStr(Obj, 'error', Format('The target did not become idle within %d ms.',
+        [Waiter.Deadline - Waiter.Started]))
+    else
+      AddStr(Obj, 'error', Format('The target did not become idle within %d ms: its message loop didn''t ' +
+        'even get to the message DelphiSpy posted.', [Waiter.Deadline - Waiter.Started]));
+    AddBool(Obj, 'timeout', True);
+    AddBool(Obj, 'messageReceived', Waiter.Received);
+    AddInt(Obj, 'waitedMs', Elapsed(Waiter));
+    Reply(Waiter, Obj.ToJSON);
+  finally
+    Obj.Free;
+  end;
+end;
+
+// An idle begun as the Seq-th has ended. Replies go out with SendMessage, and
+// a request for another wait may come in meanwhile: Waiters may change.
+procedure IdleEnded(Seq: Int64);
+var
+  Waiter: TWaiter;
+begin
+  for Waiter in Waiters.ToArray do
+    if Waiters.Contains(Waiter) and Waiter.Received and (Seq > Waiter.Mark) then
+      ReplyIdle(Waiter);
+end;
+
+procedure TIdleLink.Idle(Sender: TObject; var Done: Boolean);
+var
+  Outer: Boolean;
+  Seq: Int64;
+begin
+  if Finalized then
+  begin
+    if Original.Code <> nil then
+      TIdleEvent(Original)(Sender, Done);
+    Exit;
+  end;
+  Outer := Depth = 0;
+  Seq := 0;
+  if Outer then
+  begin
+    Inc(IdleCount);
+    Seq := IdleCount;
+  end;
+  Inc(Depth);
+  try
+    if Original.Code <> nil then
+      TIdleEvent(Original)(Sender, Done);
+  finally
+    Dec(Depth);
+    if Outer then
+      try
+        IdleEnded(Seq);
+      except
+        // Not into the application's idle handling
+      end;
+  end;
+end;
+
+{ The window }
+
+function FindWaiter(Id: Cardinal): TWaiter;
+begin
+  for Result in Waiters do
+    if Result.Id = Id then
+      Exit;
+  Result := nil;
+end;
+
+procedure CheckWaiters;
+var
+  Waiter: TWaiter;
+  Now: UInt64;
+begin
+  Now := GetTickCount64;
+  for Waiter in Waiters.ToArray do
+    if Waiters.Contains(Waiter) and (Now >= Waiter.Deadline) then
+      ReplyTimeout(Waiter);
+  if Waiters.Count > 0 then
+    Install;
+end;
+
+function IdleWndProc(Wnd: HWND; Msg: UINT; WParam: WPARAM; LParam: LPARAM): LRESULT; stdcall;
+var
+  Waiter: TWaiter;
+begin
+  if Finalized then
+    Exit(DefWindowProc(Wnd, Msg, WParam, LParam));
+  Result := 0;
+  try
+    case Msg of
+      WM_DELPHISPY_IDLE:
+        begin
+          Waiter := FindWaiter(Cardinal(WParam));
+          if Waiter <> nil then
+          begin
+            Waiter.Received := True;
+            // An idle that is running now (its handler called
+            // ProcessMessages) began before: it doesn't count
+            Waiter.Mark := IdleCount;
+          end;
+        end;
+      WM_TIMER:
+        if WParam = CheckTimer then
+          CheckWaiters;
+    else
+      Result := DefWindowProc(Wnd, Msg, WParam, LParam);
+    end;
+  except
+    // Never into the target's message dispatch
+  end;
+end;
+
+function IdleClassName: string;
+begin
+  Result := Format('DelphiSpyIdleWait%p', [Pointer(HInstance)]);
+end;
+
+procedure CreateIdleWindow;
+var
+  WndClass: TWndClass;
+begin
+  if (Window <> 0) and IsWindow(Window) then
+    Exit;
+  FillChar(WndClass, SizeOf(WndClass), 0);
+  WndClass.lpfnWndProc := @IdleWndProc;
+  WndClass.hInstance := HInstance;
+  WndClass.lpszClassName := PChar(IdleClassName);
+  Winapi.Windows.RegisterClass(WndClass);
+  Window := CreateWindowEx(0, PChar(IdleClassName), nil, 0, 0, 0, 0, 0, HWND_MESSAGE, 0, HInstance, nil);
+  if Window = 0 then
+    RaiseLastOSError;
+end;
+
+{ Requests }
+
+procedure SendPending(ReplyWnd: HWND);
+var
+  Data: TCopyDataStruct;
+  Res: DWORD_PTR;
+begin
+  Data.dwData := DelphiSpyCopyDataPendingMagic;
+  Data.cbData := 0;
+  Data.lpData := nil;
+  SendMessageTimeout(ReplyWnd, WM_COPYDATA, 0, LPARAM(@Data), SMTO_ABORTIFHUNG, DelphiSpyReplyTimeout, @Res);
+end;
+
+function ApplicationOf(const Forms: TArray<TObject>): TObject;
+var
+  Form: TObject;
+  Owner: TComponent;
+begin
+  for Form in Forms do
+    if IsKindOf(Form, TComponent) then
+    begin
+      Owner := TComponent(Form).Owner;
+      while Owner <> nil do
+      begin
+        if IsKindOfName(Owner, 'TApplication') then
+          Exit(Owner);
+        Owner := Owner.Owner;
+      end;
+    end;
+  Result := nil;
+end;
+
+function HandleIdleRequest(const Request: string; ReplyWnd: HWND; const FindApplication: TFunc<TObject>): Boolean;
+var
+  Value: TJSONValue;
+  Timeout: Int64;
+  Target: TObject;
+  Waiter: TWaiter;
+begin
+  Value := TJSONObject.ParseJSONValue(Request);
+  try
+    Result := (Value is TJSONObject) and SameText(TJSONObject(Value).GetValue<string>('op', ''), 'idle');
+    if not Result then
+      Exit;
+    Timeout := TJSONObject(Value).GetValue<Int64>('timeout', DefaultTimeout);
+  finally
+    Value.Free;
+  end;
+
+  Waiter := nil;
+  try
+    if Timeout < 0 then
+      Timeout := 0;
+    Target := FindApplication();
+    if Target = nil then
+      raise Exception.Create('Cannot wait for the target to be idle: its Application object wasn''t found ' +
+        '(no form is owned by it).');
+    if OnIdleProperty(Target) = nil then
+      raise Exception.CreateFmt('Cannot wait for the target to be idle: %s has no OnIdle property that RTTI ' +
+        'can reach.', [Target.ClassName]);
+    if (App <> Target) and (Waiters.Count > 0) then
+      raise Exception.Create('Cannot wait for the target to be idle: another wait is under way for another ' +
+        'Application object.');
+    App := Target;
+    CreateIdleWindow;
+
+    Inc(NextId);
+    Waiter := TWaiter.Create;
+    Waiter.Id := NextId;
+    Waiter.ReplyWnd := ReplyWnd;
+    Waiter.Started := GetTickCount64;
+    Waiter.Deadline := Waiter.Started + UInt64(Timeout);
+    Waiters.Add(Waiter);
+    Install;
+    SetTimer(Window, CheckTimer, CheckInterval, nil);
+    if not PostMessage(Window, WM_DELPHISPY_IDLE, Waiter.Id, 0) then
+      RaiseLastOSError;
+  except
+    if Waiter <> nil then
+    begin
+      Waiters.Remove(Waiter);
+      Waiter.Free;
+      if Waiters.Count = 0 then
+        try
+          Uninstall;
+        except
+        end;
+    end;
+    SendReply(ReplyWnd, ErrorReport(ExceptionText));
+    Exit;
+  end;
+  SendPending(ReplyWnd);
+end;
+
+initialization
+  Context := TRttiContext.Create;
+  Waiters := TList<TWaiter>.Create;
+  Links := TList<TIdleLink>.Create;
+finalization
+  // The target ends (DelphiSpy.SelfFinalize). Links stay: the application
+  // may still call them, and they only pass the call on now.
+  Finalized := True;
+  if Window <> 0 then
+  begin
+    SetWindowLongPtr(Window, GWLP_WNDPROC, LONG_PTR(@DefWindowProc));
+    DestroyWindow(Window);
+  end;
+end.

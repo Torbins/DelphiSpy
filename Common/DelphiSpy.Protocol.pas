@@ -16,6 +16,9 @@ const
   // stub closes the handle.
   DelphiSpyRequestMessageName = 'DelphiSpy.Request.v1';
   DelphiSpyCopyDataMagic = $31535356; // 'VSS1'
+  // A reply that says the real one comes later (op "idle"): the injector
+  // keeps waiting for it, up to its timeout
+  DelphiSpyCopyDataPendingMagic = $50535356; // 'VSSP'
   DelphiSpyReplyTimeout = 5000;
 
   DelphiSpyHookDllName = 'DelphiSpyHook.dll';

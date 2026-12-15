@@ -172,6 +172,7 @@ bin\DelphiSpyCli.exe --at 800,600                                   :: the contr
 bin\DelphiSpyCli.exe --pid 1234 --address $02A41B20 --set Font.Size=12
 bin\DelphiSpyCli.exe --process MyApp --caption "Customer*" --select "//btnSave" --get Enabled
 bin\DelphiSpyCli.exe --process MyApp --select "/frmMain//TButton[@Caption='OK']" --set Enabled=True
+bin\DelphiSpyCli.exe --process MyApp --wait-idle 10000 --select "//lblStatus" --get Caption   :: once the app is idle
 bin\DelphiSpyCli.exe --process MyApp --class TfrmMain --filter font --pretty   :: only the properties about fonts
 echo {"op":"get"} | bin\DelphiSpyCli.exe --process MyApp --request -
 ```
@@ -200,6 +201,10 @@ Action (one; without one, the target's report is printed):
 | `--request <file \| ->` | Each line of a UTF-8 file, or of stdin, is a JSON request (see below); `address` is the target's unless the request names one. Each reply is printed on a line. |
 
 `--address <address>` acts on another control of the target's process, by an address from an earlier report (`control.address`, or one of `parents` and `children`). `--filter <text>` keeps the properties whose path or value contains the text, not case sensitive, like the filter box of DelphiSpy.exe: `control.properties` becomes a flat list of every property that matches, members of object and record properties included (`Font.Size`, each without its own members), and `control.propertyFilter` gives the text. It applies to every report printed, also those of `--set` and `--request`. `--pretty` indents the JSON, `--timeout <ms>` sets how long the injector waits for the reply.
+
+`--wait-idle <ms>` first waits until the target is idle: it has processed the messages and input it had, and its `Application.OnIdle` ran (op `idle`, below). For UI automation: send input, wait, then read or act. The action follows the wait; without an action, the reply of the wait is printed (`{"ok":true,"idle":true,"waitedMs":2484}`). If the target isn't idle within `<ms>`, the reply has `"timeout":true`, the action is not done, and the exit code is 3 (`--get` writes the error to stderr).
+
+Exit codes: 0 every reply has `"ok":true`, 1 an error, 2 no arguments, 3 not idle within `--wait-idle`.
 
 `DelphiSpyInject.exe` itself takes a window handle, and must match the target's bitness:
 
@@ -236,6 +241,18 @@ echo {"op":"set","address":"$02A41B20","property":"Font.Size","value":"12"} | bi
 echo {"op":"set","address":"$02A41B20","property":"BoundsRect.Left","value":"20"} | bin\x86\DelphiSpyInject.exe --hwnd 1715004 --request -
 echo {"op":"set","address":"$02A41B20","property":"Panels[0].Text","value":"Ready"} | bin\x86\DelphiSpyInject.exe --hwnd 1715004 --request -
 ```
+
+### Waiting for the target to be idle
+
+Op `idle`, with `"timeout"` in ms (default 10000), replies once the target is idle, in the sense of its framework: its message loop found no message waiting and called `Application.OnIdle` (VCL `TApplication.Idle`, FireMonkey `TApplication.DoIdle`). It works for VCL targets with and without runtime packages and for FireMonkey ones, through `DelphiSpyInject.exe` only (not over the network). The injector's `--timeout` must leave room for the wait:
+
+```bat
+echo {"op":"idle","timeout":10000} | bin\x86\DelphiSpyInject.exe --hwnd 1715004 --timeout 15000 --request -
+```
+
+How (`Inspector\DelphiSpy.IdleWait.pas`): the inspector replies "pending" at once (the injector keeps waiting for the real reply) and posts a message to a message-only window of its own. Once that message is received, everything queued before it has been handled; the next idle that begins after it, and the OnIdle handler of that idle having returned, mean the target is idle. `Application.OnIdle` is wrapped meanwhile by a link that calls the application's handler; an idle whose handler was running when the message arrived (a handler that calls `Application.ProcessMessages`) doesn't count. The application's handler gets its place back once no one waits; if the application assigns `OnIdle` during a wait (a `TApplicationEvents` created, a handler that chains to the one it found), the link wraps the new one, and links stay valid for handlers that chain to them. Several waits may run at once.
+
+The reply is `{"ok":true,"idle":true,"waitedMs":N}`, or after the timeout `"ok":false` with `"timeout":true` and `"messageReceived"`: false if the target's message loop never got to the posted message (it is busy without pumping messages). Not idle in this sense: a modal loop that doesn't call `OnIdle` (a Windows message box, a menu being tracked, a window being dragged).
 
 ### Control paths
 

@@ -54,7 +54,7 @@ uses
   System.Types, System.SysUtils, System.Classes, System.TypInfo, System.Rtti, System.UITypes,
   System.UIConsts, System.JSON, System.Generics.Collections,
   DelphiSpy.Properties, DelphiSpy.Members, DelphiSpy.Target, DelphiSpy.MemoryManager, DelphiSpy.Report,
-  DelphiSpy.RttiAccess, DelphiSpy.ControlPath;
+  DelphiSpy.RttiAccess, DelphiSpy.ControlPath, DelphiSpy.IdleWait;
 
 // TCommonCustomForm.InstanceSize of the FMX of this Delphi version. For
 // other versions (when DelphiSpy.FmxServer links the inspector) it isn't checked.
@@ -784,6 +784,9 @@ begin
       Exit(FormsReply);
     if SameText(Op, 'pick') then
       Exit(PickReply(Request));
+    // DelphiSpyRequest handles it, if it comes through the injector
+    if SameText(Op, 'idle') then
+      Exit(ErrorReport(IdleOverNetworkError));
     if not SameText(Op, 'get') and not SameText(Op, 'set') and not SameText(Op, 'children') and
       not SameText(Op, 'value') then
       Exit(ErrorReport(Format('Unknown request op "%s"; use "get", "set", "value", "children", "forms" or ' +
@@ -879,6 +882,13 @@ var
   Json: string;
 begin
   try
+    // Replies later, once the target is idle
+    if HandleIdleRequest(RequestText(UTF8ToString(Request)), ReplyWnd,
+      function: TObject
+      begin
+        Result := ApplicationOf(FmxTree.Forms());
+      end) then
+      Exit;
     Json := RequestReply(Wnd, UTF8ToString(Request));
   except
     Json := ErrorReport(ExceptionText);

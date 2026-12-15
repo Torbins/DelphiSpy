@@ -17,6 +17,7 @@ uses
   DelphiSpy.Members in 'DelphiSpy.Members.pas',
   DelphiSpy.Report in 'DelphiSpy.Report.pas',
   DelphiSpy.ControlPath in 'DelphiSpy.ControlPath.pas',
+  DelphiSpy.IdleWait in 'DelphiSpy.IdleWait.pas',
   DelphiSpy.RttiAccess in 'DelphiSpy.RttiAccess.pas',
   DelphiSpy.FmxInspector in 'DelphiSpy.FmxInspector.pas';
 

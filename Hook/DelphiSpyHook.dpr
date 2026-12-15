@@ -15,6 +15,10 @@ uses
 
 var
   QueryMsg, RequestMsg: UINT;
+  // The message this stub is handling, while it passes it on: with two
+  // injectors at once, the thread has two hooks of this stub, and the
+  // message comes through both
+  HandlingMsg: TCWPStruct;
 
 function IntToStr(Value: Integer): string;
 var
@@ -305,10 +309,18 @@ begin
   end;
 end;
 
+function SameMsg(const A, B: TCWPStruct): Boolean;
+begin
+  Result := (A.message = B.message) and (A.hwnd = B.hwnd) and (A.wParam = B.wParam) and (A.lParam = B.lParam);
+end;
+
 function CallWndProcHook(Code: Integer; WParam: WPARAM; LParam: LPARAM): LRESULT; stdcall;
 var
   Msg: PCWPStruct;
+  Saved: TCWPStruct;
+  Ours: Boolean;
 begin
+  Ours := False;
   if Code = HC_ACTION then
   begin
     if QueryMsg = 0 then
@@ -317,7 +329,9 @@ begin
       RequestMsg := RegisterWindowMessage(DelphiSpyRequestMessageName);
     end;
     Msg := PCWPStruct(LParam);
-    if (Msg^.wParam <> 0) and ((Msg^.message = QueryMsg) or (Msg^.message = RequestMsg)) then
+    Ours := (Msg^.wParam <> 0) and ((Msg^.message = QueryMsg) or (Msg^.message = RequestMsg)) and
+      not SameMsg(Msg^, HandlingMsg);
+    if Ours then
       try
         if Msg^.message = QueryMsg then
           HandleQuery(Msg^.hwnd, HWND(Msg^.wParam), Msg^.lParam)
@@ -327,7 +341,16 @@ begin
         // Never let anything escape into the target's message dispatch
       end;
   end;
-  Result := CallNextHookEx(0, Code, WParam, LParam);
+  if not Ours then
+    Exit(CallNextHookEx(0, Code, WParam, LParam));
+  // The other hooks of this stub skip it
+  Saved := HandlingMsg;
+  HandlingMsg := PCWPStruct(LParam)^;
+  try
+    Result := CallNextHookEx(0, Code, WParam, LParam);
+  finally
+    HandlingMsg := Saved;
+  end;
 end;
 
 exports

@@ -27,6 +27,9 @@ unit DelphiSpy.Inspector;
   an error reply for a path that selects nothing has "notFound":true. Reports
   list paths that select their control in control.paths.
 
+  Op "idle" replies once the target is idle (DelphiSpy.IdleWait), within
+  "timeout" ms, through DelphiSpyInject.exe only.
+
   Two ops need no address: "forms" replies with "forms", the target's forms
   (parentless windowed controls), and "pick" reports the control at the
   mouse cursor, or at "x" and "y" (physical screen coordinates) if given.
@@ -56,7 +59,7 @@ uses
   System.JSON, System.Generics.Collections,
   Vcl.Controls, Vcl.Forms,
   DelphiSpy.Protocol, DelphiSpy.Properties, DelphiSpy.Members, DelphiSpy.Target, DelphiSpy.MemoryManager,
-  DelphiSpy.Report, DelphiSpy.VclProperties, DelphiSpy.ControlPath;
+  DelphiSpy.Report, DelphiSpy.VclProperties, DelphiSpy.ControlPath, DelphiSpy.IdleWait;
 
 type
   TControlAccess = class(TControl);
@@ -478,6 +481,9 @@ begin
       Exit(FormsReply);
     if SameText(Op, 'pick') then
       Exit(PickReply(Request));
+    // DelphiSpyRequest handles it, if it comes through the injector
+    if SameText(Op, 'idle') then
+      Exit(ErrorReport(IdleOverNetworkError));
     if not SameText(Op, 'get') and not SameText(Op, 'set') and not SameText(Op, 'children') and
       not SameText(Op, 'value') then
       Exit(ErrorReport(Format('Unknown request op "%s"; use "get", "set", "value", "children", "forms" or ' +
@@ -568,6 +574,13 @@ var
   Json: string;
 begin
   try
+    // Replies later, once the target is idle
+    if HandleIdleRequest(RequestText(UTF8ToString(Request)), ReplyWnd,
+      function: TObject
+      begin
+        Result := Application;
+      end) then
+      Exit;
     Json := RequestReply(Wnd, UTF8ToString(Request));
   except
     Json := ErrorReport(ExceptionText);

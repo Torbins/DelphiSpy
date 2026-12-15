@@ -17,7 +17,8 @@ function InjectAndQuery(Wnd: HWND; X, Y: Integer; Timeout: Cardinal): RawByteStr
 // returns its UTF-8 JSON reply, or an {"ok":false,...} error object.
 function InjectAndRequest(Wnd: HWND; const Request: RawByteString; Timeout: Cardinal): RawByteString;
 
-function ErrorJson(const Msg: string): RawByteString;
+// With TimedOut, the object has "timeout":true
+function ErrorJson(const Msg: string; TimedOut: Boolean = False): RawByteString;
 
 implementation
 
@@ -39,8 +40,10 @@ type
 var
   Reply: RawByteString;
   ReplyReceived: Boolean;
+  // The inspector said that the reply comes later (op "idle")
+  ReplyPending: Boolean;
 
-function ErrorJson(const Msg: string): RawByteString;
+function ErrorJson(const Msg: string; TimedOut: Boolean): RawByteString;
 var
   Obj: TJSONObject;
 begin
@@ -48,6 +51,8 @@ begin
   try
     Obj.AddPair('ok', TJSONBool.Create(False));
     Obj.AddPair('error', TJSONString.Create(Msg));
+    if TimedOut then
+      Obj.AddPair('timeout', TJSONBool.Create(True));
     Result := UTF8Encode(Obj.ToJSON);
   finally
     Obj.Free;
@@ -65,6 +70,11 @@ begin
     begin
       SetString(Reply, PAnsiChar(Data^.lpData), Data^.cbData);
       ReplyReceived := True;
+      Exit(1);
+    end;
+    if Data^.dwData = DelphiSpyCopyDataPendingMagic then
+    begin
+      ReplyPending := True;
       Exit(1);
     end;
   end;
@@ -140,6 +150,9 @@ var
   Res: DWORD_PTR;
   Value: LPARAM;
   Path, Error: string;
+  Started, Waited: UInt64;
+  Pending: TMsg;
+  NoHandles: THandle;
 begin
   Path := ExtractFilePath(ParamStr(0)) + DelphiSpyHookDllName;
   HookLib := LoadLibrary(PChar(Path));
@@ -160,6 +173,8 @@ begin
       try
         Reply := '';
         ReplyReceived := False;
+        ReplyPending := False;
+        Started := GetTickCount64;
         // The inspector replies with WM_COPYDATA while we wait here; sent
         // messages to this thread are dispatched during SendMessageTimeout.
         if SendMessageTimeout(Wnd, Msg, WPARAM(ReplyWnd), Value, SMTO_NORMAL, Timeout, @Res) = 0 then
@@ -167,12 +182,27 @@ begin
           Err := GetLastError;
           if not ReplyReceived then
             if Err = ERROR_TIMEOUT then
-              Exit(ErrorJson(Format('The target did not respond within %d ms (is it busy or hung?).', [Timeout])))
+              Exit(ErrorJson(Format('The target did not respond within %d ms (is it busy or hung?).', [Timeout]),
+                True))
             else if Err = ERROR_ACCESS_DENIED then
               Exit(ErrorJson('Access denied sending to the target. It probably runs elevated; ' +
                 'start DelphiSpy as administrator.'))
             else
               Exit(ErrorJson('Sending the query failed: ' + SysErrorMessage(Err)));
+        end;
+        // The reply comes later, sent to the reply window while we pump
+        // messages: sent messages are dispatched by PeekMessage
+        while ReplyPending and not ReplyReceived do
+        begin
+          Waited := GetTickCount64 - Started;
+          if Waited >= Timeout then
+            Exit(ErrorJson(Format('The target did not reply within %d ms.', [Timeout]), True));
+          MsgWaitForMultipleObjects(0, NoHandles, False, Timeout - Waited, QS_ALLINPUT);
+          while PeekMessage(Pending, 0, 0, 0, PM_REMOVE) do
+          begin
+            TranslateMessage(Pending);
+            DispatchMessage(Pending);
+          end;
         end;
         if not ReplyReceived then
           Exit(ErrorJson('No reply from the target. It may run elevated (start DelphiSpy as ' +

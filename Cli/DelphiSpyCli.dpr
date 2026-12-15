@@ -52,11 +52,19 @@ program DelphiSpyCli;
                               control.properties becomes a flat list of them,
                               members of object and record properties included
                               (Font.Size), and control.propertyFilter is <text>
+    --wait-idle <ms>          first waits, up to <ms>, until the target has
+                              processed its pending messages and input and
+                              its Application.OnIdle ran (op "idle", see
+                              Inspector\DelphiSpy.IdleWait.pas); then does the
+                              action. Without an action, prints the reply of
+                              the wait ("idle":true and "waitedMs").
     --pretty                  indents the JSON
     --timeout <ms>            how long the injector waits for the reply
 
   Exit code 0 means every reply has "ok":true; with --get, that the value was
-  read. }
+  read. Exit code 3 means that the target didn't become idle within
+  --wait-idle (the action is not done then), 2 that no arguments were given,
+  1 any other error. }
 
 {$APPTYPE CONSOLE}
 
@@ -109,6 +117,9 @@ const
     '  --address <address>       act on another control of the process, from an earlier report'#13#10 +
     '  --filter <text>           keep the properties whose path or value contains <text>, as a'#13#10 +
     '                            flat list (Font.Size included), like the filter of DelphiSpy.exe'#13#10 +
+    '  --wait-idle <ms>          first wait until the target has processed its messages and input'#13#10 +
+    '                            and Application.OnIdle ran; exit code 3 if not within <ms>. Then'#13#10 +
+    '                            the action, if any; without one, prints {"ok":true,"idle":true,...}'#13#10 +
     '  --pretty                  indent the JSON'#13#10 +
     '  --timeout <ms>            how long to wait for the reply'#13#10 +
     ''#13#10 +
@@ -120,7 +131,10 @@ const
     '  DelphiSpyCli.exe --at 800,600'#13#10 +
     '  DelphiSpyCli.exe --process MyApp --caption "Customer*" --select "//btnSave" --get Enabled'#13#10 +
     '  DelphiSpyCli.exe --process MyApp --select "/frmMain//TButton[@Caption=''OK'']" --set Enabled=True'#13#10 +
-    '  DelphiSpyCli.exe --process MyApp --class TfrmMain --filter font --pretty'#13#10;
+    '  DelphiSpyCli.exe --process MyApp --class TfrmMain --filter font --pretty'#13#10 +
+    '  DelphiSpyCli.exe --process MyApp --wait-idle 10000 --select "//lblStatus" --get Caption'#13#10 +
+    ''#13#10 +
+    'Exit code: 0 ok, 1 error, 2 no arguments, 3 not idle within --wait-idle.'#13#10;
 
 type
   // A top-level window of a Delphi form
@@ -142,9 +156,14 @@ type
 
   ECliError = class(Exception);
 
+const
+  ExitNotIdle = 3;
+
 var
   Timeout: string;
   FoundForms: TObjectList<TJSONObject>;
+  // --wait-idle ran out of time
+  NotIdle: Boolean;
 
 { Arguments }
 
@@ -174,8 +193,8 @@ end;
 // The options this client knows, to catch typos
 procedure CheckArgs;
 const
-  WithValue: array[0..11] of string = ('process', 'pid', 'caption', 'class', 'at', 'get', 'set',
-    'request', 'address', 'timeout', 'filter', 'select');
+  WithValue: array[0..12] of string = ('process', 'pid', 'caption', 'class', 'at', 'get', 'set',
+    'request', 'address', 'timeout', 'filter', 'select', 'wait-idle');
   Flags: array[0..3] of string = ('list', 'children', 'pretty', 'help');
 var
   I: Integer;
@@ -329,14 +348,17 @@ end;
 
 { Requests }
 
-// Sends Request to the inspector in the process of Wnd
-function SendRequest(Wnd: HWND; const Request: string): string;
+// Sends Request to the inspector in the process of Wnd. The injector waits
+// InjectorTimeout ms for the reply, or --timeout, or its default.
+function SendRequest(Wnd: HWND; const Request: string; const InjectorTimeout: string = ''): string;
 var
   Args: string;
 begin
   try
     Args := Format('--hwnd %d --request -', [NativeUInt(Wnd)]);
-    if Timeout <> '' then
+    if InjectorTimeout <> '' then
+      Args := Args + ' --timeout ' + InjectorTimeout
+    else if Timeout <> '' then
       Args := Args + ' --timeout ' + Timeout;
     Result := RunInjector(InjectorFor(Wnd), Args, TEncoding.UTF8.GetBytes(Request));
   except
@@ -777,6 +799,13 @@ begin
   end;
 end;
 
+// Op "idle": replies once the target is idle, or after Ms. The injector waits
+// a little longer, so that the inspector's own timeout reply gets through.
+function WaitIdle(Wnd: HWND; Ms: Integer): string;
+begin
+  Result := SendRequest(Wnd, Format('{"op":"idle","timeout":%d}', [Ms]), IntToStr(Int64(Ms) + 5000));
+end;
+
 function Run: Boolean;
 var
   Filter: TFilter;
@@ -789,12 +818,15 @@ var
   Actions, Eq: Integer;
   Pids: TList<Int64>;
   Pid: Int64;
+  IdleMs: Integer;
 begin
   Target := Default(TTarget);
   Actions := Ord(HasFlag('list')) + Ord(FindArg('get', Text)) + Ord(FindArg('set', Text)) +
     Ord(HasFlag('children')) + Ord(FindArg('request', Text));
   if Actions > 1 then
     raise ECliError.Create('Give one action: --get, --set, --list, --children or --request.');
+  if HasFlag('list') and FindArg('wait-idle', Text) then
+    raise ECliError.Create('--list doesn''t take --wait-idle.');
 
   if FindArg('at', Text) then
   begin
@@ -877,6 +909,28 @@ begin
     Target.Report := '';
     // The forms that matched are a choice no longer: "pathMatches" tells
     Target.Matches := 1;
+  end;
+
+  // Before the action: what it reads or does must not race the target
+  if FindArg('wait-idle', Text) then
+  begin
+    if not TryStrToInt(Text, IdleMs) or (IdleMs < 0) then
+      raise ECliError.CreateFmt('--wait-idle takes a time in ms, e.g. --wait-idle 10000, not "%s".', [Text]);
+    Text := WaitIdle(Target.Wnd, IdleMs);
+    Reply := ParseObject(Text);
+    try
+      if not IsOk(Reply) then
+      begin
+        NotIdle := Reply.GetValue<Boolean>('timeout', False);
+        if FindArg('get', Line) then
+          raise ECliError.Create(Reply.GetValue<string>('error', ''));
+        Exit(Print(Text));
+      end;
+    finally
+      Reply.Free;
+    end;
+    if Actions = 0 then
+      Exit(Print(Text));
   end;
 
   if FindArg('request', Text) then
@@ -987,7 +1041,9 @@ begin
         else
           Ok := Print(ErrorJson(E.Message));
     end;
-    if Ok then
+    if NotIdle then
+      ExitCode := ExitNotIdle
+    else if Ok then
       ExitCode := 0
     else
       ExitCode := 1;

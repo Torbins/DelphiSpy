@@ -46,7 +46,7 @@ implementation
 uses
   System.Types, System.SysUtils, System.Classes, System.Rtti, System.JSON, System.Generics.Collections,
   DelphiSpy.Members, DelphiSpy.Target, DelphiSpy.MemoryManager, DelphiSpy.Report,
-  DelphiSpy.RttiAccess, DelphiSpy.VclRttiProperties, DelphiSpy.ControlPath;
+  DelphiSpy.RttiAccess, DelphiSpy.VclRttiProperties, DelphiSpy.ControlPath, DelphiSpy.IdleWait;
 
 // TControl.InstanceSize and TWinControl.InstanceSize of the VCL of this
 // Delphi version
@@ -644,6 +644,9 @@ begin
       Exit(FormsReply);
     if SameText(Op, 'pick') then
       Exit(PickReply(Request));
+    // DelphiSpyRequest handles it, if it comes through the injector
+    if SameText(Op, 'idle') then
+      Exit(ErrorReport(IdleOverNetworkError));
     if not SameText(Op, 'get') and not SameText(Op, 'set') and not SameText(Op, 'children') and
       not SameText(Op, 'value') then
       Exit(ErrorReport(Format('Unknown request op "%s"; use "get", "set", "value", "children", "forms" or ' +
@@ -725,6 +728,13 @@ var
   Json: string;
 begin
   try
+    // Replies later, once the target is idle
+    if HandleIdleRequest(RequestText(UTF8ToString(Request)), ReplyWnd,
+      function: TObject
+      begin
+        Result := ApplicationOf(TargetForms);
+      end) then
+      Exit;
     Json := HandleRequest(Wnd, RequestText(UTF8ToString(Request)));
   except
     Json := ErrorReport(ExceptionText);
