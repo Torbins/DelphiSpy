@@ -36,6 +36,20 @@ program DelphiSpyCli;
     --set <property>=<value>  sets a property
     --list                    the forms that match, in "forms"
     --children                the target's direct children
+    --click, --right-click, --double-click
+                              clicks the target (the center of the control,
+                              or the point of --at)
+    --type <text>             types text into the target
+    --keys <keys>             presses keys: chords separated by spaces, keys
+                              of a chord by +: "Ctrl+S", "Tab Tab Enter",
+                              "Alt+F4", "Shift+Home Delete"
+                              Input is posted as window messages from inside
+                              the target (see Inspector\DelphiSpy.Input.pas):
+                              no foreground or mouse needed. The reply comes
+                              once the target processed it and is idle again
+                              (within --wait-idle, or 10 s; exit code 3 if
+                              not), or at once with --no-wait. A hidden or
+                              disabled target gets no input, unless --force.
     --request <file | ->      each line of a UTF-8 file, or of stdin, is a JSON
                               request (see DelphiSpyRequest in
                               Inspector\DelphiSpy.Inspector.pas); "address" is
@@ -111,6 +125,13 @@ const
     '  --set <property>=<value>  set a property: Caption, Font.Size, Panels[0].Text'#13#10 +
     '  --list                    the forms that match'#13#10 +
     '  --children                the direct children of the target'#13#10 +
+    '  --click                   click the target; also --right-click, --double-click'#13#10 +
+    '  --type <text>             type text into the target'#13#10 +
+    '  --keys <keys>             press keys: "Ctrl+S", "Tab Tab Enter", "Alt+F4", "Shift+End Delete"'#13#10 +
+    '                            Input is posted to the target''s windows: it needs no foreground.'#13#10 +
+    '                            The reply comes once the target has processed it and is idle'#13#10 +
+    '                            (within --wait-idle or 10 s, else exit code 3), or at once with'#13#10 +
+    '                            --no-wait. Hidden or disabled targets get none, unless --force.'#13#10 +
     '  --request <file | ->      JSON requests, one per line; "address" defaults to the target'#13#10 +
     ''#13#10 +
     'Options:'#13#10 +
@@ -133,6 +154,9 @@ const
     '  DelphiSpyCli.exe --process MyApp --select "/frmMain//TButton[@Caption=''OK'']" --set Enabled=True'#13#10 +
     '  DelphiSpyCli.exe --process MyApp --class TfrmMain --filter font --pretty'#13#10 +
     '  DelphiSpyCli.exe --process MyApp --wait-idle 10000 --select "//lblStatus" --get Caption'#13#10 +
+    '  DelphiSpyCli.exe --process MyApp --select "//edtName" --type "John Smith"'#13#10 +
+    '  DelphiSpyCli.exe --process MyApp --select "//TButton[@Caption=''OK'']" --click'#13#10 +
+    '  DelphiSpyCli.exe --process MyApp --keys "Ctrl+S"'#13#10 +
     ''#13#10 +
     'Exit code: 0 ok, 1 error, 2 no arguments, 3 not idle within --wait-idle.'#13#10;
 
@@ -193,9 +217,10 @@ end;
 // The options this client knows, to catch typos
 procedure CheckArgs;
 const
-  WithValue: array[0..12] of string = ('process', 'pid', 'caption', 'class', 'at', 'get', 'set',
-    'request', 'address', 'timeout', 'filter', 'select', 'wait-idle');
-  Flags: array[0..3] of string = ('list', 'children', 'pretty', 'help');
+  WithValue: array[0..14] of string = ('process', 'pid', 'caption', 'class', 'at', 'get', 'set',
+    'request', 'address', 'timeout', 'filter', 'select', 'wait-idle', 'type', 'keys');
+  Flags: array[0..8] of string = ('list', 'children', 'pretty', 'help', 'click', 'right-click', 'double-click',
+    'no-wait', 'force');
 var
   I: Integer;
   Name, S: string;
@@ -739,7 +764,7 @@ end;
 
 // Sends Request to the target: with --select, with its path, to each scope
 // in turn until the path selects a control there
-function SendToTarget(var Target: TTarget; Request: TJSONObject): string;
+function SendToTarget(var Target: TTarget; Request: TJSONObject; const InjectorTimeout: string = ''): string;
 var
   S: TScope;
   Reply: TJSONObject;
@@ -749,7 +774,7 @@ begin
   begin
     if Request.GetValue('address') = nil then
       Request.AddPair('address', Target.Address);
-    Exit(SendRequest(Target.Wnd, Request.ToJSON));
+    Exit(SendRequest(Target.Wnd, Request.ToJSON, InjectorTimeout));
   end;
   Result := '';
   for I := 0 to High(Target.Scopes) do
@@ -760,7 +785,7 @@ begin
     if S.Address <> '' then
       Request.AddPair('address', S.Address);
     Request.AddPair('path', Target.Path);
-    Result := SendRequest(S.Wnd, Request.ToJSON);
+    Result := SendRequest(S.Wnd, Request.ToJSON, InjectorTimeout);
     Reply := ParseObject(Result);
     try
       if IsOk(Reply) or not Reply.GetValue<Boolean>('notFound', False) then
@@ -819,12 +844,16 @@ var
   Pids: TList<Int64>;
   Pid: Int64;
   IdleMs: Integer;
+  Parts: TArray<string>;
 begin
   Target := Default(TTarget);
   Actions := Ord(HasFlag('list')) + Ord(FindArg('get', Text)) + Ord(FindArg('set', Text)) +
-    Ord(HasFlag('children')) + Ord(FindArg('request', Text));
+    Ord(HasFlag('children')) + Ord(FindArg('request', Text)) + Ord(HasFlag('click')) +
+    Ord(HasFlag('right-click')) + Ord(HasFlag('double-click')) + Ord(FindArg('type', Text)) +
+    Ord(FindArg('keys', Text));
   if Actions > 1 then
-    raise ECliError.Create('Give one action: --get, --set, --list, --children or --request.');
+    raise ECliError.Create('Give one action: --get, --set, --list, --children, --click, --right-click, ' +
+      '--double-click, --type, --keys or --request.');
   if HasFlag('list') and FindArg('wait-idle', Text) then
     raise ECliError.Create('--list doesn''t take --wait-idle.');
 
@@ -974,6 +1003,50 @@ begin
       Reply.Free;
     end;
     Exit(True);
+  end;
+
+  // Input, posted inside the target; the reply comes once it was processed
+  if HasFlag('click') or HasFlag('right-click') or HasFlag('double-click') or FindArg('type', Text) or
+    FindArg('keys', Text) then
+  begin
+    if not FindArg('wait-idle', Line) or not TryStrToInt(Line, IdleMs) then
+      IdleMs := 10000;
+    Request := TJSONObject.Create;
+    try
+      Request.AddPair('op', 'input');
+      if HasFlag('click') then
+        Request.AddPair('click', 'left')
+      else if HasFlag('right-click') then
+        Request.AddPair('click', 'right')
+      else if HasFlag('double-click') then
+        Request.AddPair('click', 'double')
+      else if FindArg('type', Text) then
+        Request.AddPair('text', Text)
+      else if FindArg('keys', Text) then
+        Request.AddPair('keys', Text);
+      // The point of --at, not the center of the control there
+      if (Request.GetValue('click') <> nil) and FindArg('at', Line) then
+      begin
+        Parts := Line.Split([',']);
+        Request.AddPair('x', TJSONNumber.Create(StrToInt(Trim(Parts[0]))));
+        Request.AddPair('y', TJSONNumber.Create(StrToInt(Trim(Parts[1]))));
+      end;
+      Request.AddPair('timeout', TJSONNumber.Create(IdleMs));
+      if HasFlag('no-wait') then
+        Request.AddPair('wait', TJSONBool.Create(False));
+      if HasFlag('force') then
+        Request.AddPair('force', TJSONBool.Create(True));
+      Text := SendToTarget(Target, Request, IntToStr(Int64(IdleMs) + 5000));
+    finally
+      Request.Free;
+    end;
+    Reply := ParseObject(Text);
+    try
+      NotIdle := not IsOk(Reply) and Reply.GetValue<Boolean>('timeout', False);
+    finally
+      Reply.Free;
+    end;
+    Exit(Print(Text));
   end;
 
   Request := TJSONObject.Create;

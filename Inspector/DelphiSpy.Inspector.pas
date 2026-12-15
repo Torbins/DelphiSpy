@@ -29,6 +29,8 @@ unit DelphiSpy.Inspector;
 
   Op "idle" replies once the target is idle (DelphiSpy.IdleWait), within
   "timeout" ms, through DelphiSpyInject.exe only.
+  Op "input" posts a click, text or keys to the control (DelphiSpy.Input),
+  and replies once they were processed and the target is idle again.
 
   Two ops need no address: "forms" replies with "forms", the target's forms
   (parentless windowed controls), and "pick" reports the control at the
@@ -59,7 +61,7 @@ uses
   System.JSON, System.Generics.Collections,
   Vcl.Controls, Vcl.Forms,
   DelphiSpy.Protocol, DelphiSpy.Properties, DelphiSpy.Members, DelphiSpy.Target, DelphiSpy.MemoryManager,
-  DelphiSpy.Report, DelphiSpy.VclProperties, DelphiSpy.ControlPath, DelphiSpy.IdleWait;
+  DelphiSpy.Report, DelphiSpy.VclProperties, DelphiSpy.ControlPath, DelphiSpy.IdleWait, DelphiSpy.Input;
 
 type
   TControlAccess = class(TControl);
@@ -400,6 +402,60 @@ end;
 
 // The control's own window, or its nearest windowed parent's. Setting some
 // properties recreates windows, so the window the request came to may be gone.
+// For op "input" (DelphiSpy.Input)
+function InputTarget(Ctrl: TControl): TInputTarget;
+var
+  C: TControl;
+  Mapping: TDpiMapping;
+begin
+  Result := Default(TInputTarget);
+  Result.Ctrl := Ctrl;
+  Result.Enabled := True;
+  Result.Visible := True;
+  C := Ctrl;
+  while C <> nil do
+  begin
+    Result.Enabled := Result.Enabled and C.Enabled;
+    Result.Visible := Result.Visible and C.Visible;
+    C := C.Parent;
+  end;
+  // A graphic control gets the mouse through its parent's window
+  C := Ctrl;
+  while (C <> nil) and not (IsKindOf(C, TWinControl) and TWinControl(C).HandleAllocated) do
+    C := C.Parent;
+  if C <> nil then
+  begin
+    Result.MouseWnd := TWinControl(C).Handle;
+    Mapping.Init(GetAncestor(Result.MouseWnd, GA_ROOT));
+    Result.Center := PhysicalScreenRect(Ctrl, Mapping).CenterPoint;
+  end;
+  Result.Focus :=
+    procedure
+    begin
+      if IsKindOf(Ctrl, TWinControl) and TWinControl(Ctrl).CanFocus then
+        TWinControl(Ctrl).SetFocus;
+    end;
+  Result.KeyWindow :=
+    function: HWND
+    var
+      Target: TControl;
+    begin
+      Target := Ctrl;
+      // Keys for a form go to its active control
+      if IsKindOf(Target, TCustomForm) and (TCustomForm(Target).ActiveControl <> nil) then
+        Target := TCustomForm(Target).ActiveControl;
+      if IsKindOf(Target, TWinControl) and TWinControl(Target).HandleAllocated then
+        Result := TWinControl(Target).Handle
+      else
+      begin
+        Result := GetFocus;
+        if Result = 0 then
+          Result := InputTarget(Ctrl).MouseWnd;
+      end;
+    end;
+  Result.App := Application;
+end;
+
 function ControlWindow(Ctrl: TControl; Fallback: HWND): HWND;
 begin
   while Ctrl <> nil do
@@ -485,9 +541,9 @@ begin
     if SameText(Op, 'idle') then
       Exit(ErrorReport(IdleOverNetworkError));
     if not SameText(Op, 'get') and not SameText(Op, 'set') and not SameText(Op, 'children') and
-      not SameText(Op, 'value') then
-      Exit(ErrorReport(Format('Unknown request op "%s"; use "get", "set", "value", "children", "forms" or ' +
-        '"pick".', [Op])));
+      not SameText(Op, 'value') and not SameText(Op, 'input') then
+      Exit(ErrorReport(Format('Unknown request op "%s"; use "get", "set", "value", "children", "input", ' +
+        '"idle", "forms" or "pick".', [Op])));
     // With "path", "address" is optional: the control the path starts at
     Ctrl := nil;
     if TryStrToUInt64(Request.GetValue<string>('address', ''), Address) then
@@ -502,6 +558,9 @@ begin
     if not ResolveRequestPath(VclTree, Request, Found, PathMatches, Result) then
       Exit;
     Ctrl := TControl(Found);
+
+    if SameText(Op, 'input') then
+      Exit(InputReply(InputTarget(Ctrl), Request));
 
     if SameText(Op, 'value') then
       Exit(ValueReply(Ctrl, Request));
@@ -573,6 +632,7 @@ procedure DelphiSpyRequest(Wnd: HWND; Request: PAnsiChar; ReplyWnd: HWND); stdca
 var
   Json: string;
 begin
+  RequestReplyWnd := ReplyWnd;
   try
     // Replies later, once the target is idle
     if HandleIdleRequest(RequestText(UTF8ToString(Request)), ReplyWnd,
@@ -585,7 +645,10 @@ begin
   except
     Json := ErrorReport(ExceptionText);
   end;
-  SendReply(ReplyWnd, Json);
+  RequestReplyWnd := 0;
+  // Empty if the reply comes later (op "input")
+  if Json <> '' then
+    SendReply(ReplyWnd, Json);
 end;
 
 end.

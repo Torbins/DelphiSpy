@@ -46,7 +46,7 @@ implementation
 uses
   System.Types, System.SysUtils, System.Classes, System.Rtti, System.JSON, System.Generics.Collections,
   DelphiSpy.Members, DelphiSpy.Target, DelphiSpy.MemoryManager, DelphiSpy.Report,
-  DelphiSpy.RttiAccess, DelphiSpy.VclRttiProperties, DelphiSpy.ControlPath, DelphiSpy.IdleWait;
+  DelphiSpy.RttiAccess, DelphiSpy.VclRttiProperties, DelphiSpy.ControlPath, DelphiSpy.IdleWait, DelphiSpy.Input;
 
 // TControl.InstanceSize and TWinControl.InstanceSize of the VCL of this
 // Delphi version
@@ -560,6 +560,62 @@ end;
 
 // The control's own window, or its nearest windowed parent's. Setting some
 // properties recreates windows, so the window the request came to may be gone.
+// For op "input" (DelphiSpy.Input)
+function InputTarget(Ctrl: TObject): TInputTarget;
+var
+  C: TObject;
+  Mapping: TDpiMapping;
+begin
+  Result := Default(TInputTarget);
+  Result.Ctrl := Ctrl;
+  Result.Enabled := True;
+  Result.Visible := True;
+  C := Ctrl;
+  while C <> nil do
+  begin
+    Result.Enabled := Result.Enabled and IsEnabled(C);
+    Result.Visible := Result.Visible and IsVisible(C);
+    C := ParentOf(C);
+  end;
+  // A graphic control gets the mouse through its parent's window
+  C := Ctrl;
+  while (C <> nil) and (WindowHandle(C) = 0) do
+    C := ParentOf(C);
+  if C <> nil then
+  begin
+    Result.MouseWnd := WindowHandle(C);
+    Mapping.Init(GetAncestor(Result.MouseWnd, GA_ROOT));
+    Result.Center := PhysicalScreenRect(Ctrl, Mapping).CenterPoint;
+  end;
+  Result.Focus :=
+    procedure
+    begin
+      // AsBoolean would compare with the inspector's own Boolean type
+      if IsWinControl(Ctrl) and (InvokeMethod(Ctrl, 'CanFocus', []).AsOrdinal <> 0) then
+        InvokeMethod(Ctrl, 'SetFocus', []);
+    end;
+  Result.KeyWindow :=
+    function: HWND
+    var
+      Target, Active: TObject;
+    begin
+      Target := Ctrl;
+      // Keys for a form go to its active control
+      if IsKindOfName(Target, 'TCustomForm') then
+      begin
+        Active := PropObject(Target, 'ActiveControl');
+        if Active <> nil then
+          Target := Active;
+      end;
+      Result := WindowHandle(Target);
+      if Result = 0 then
+        Result := GetFocus;
+      if Result = 0 then
+        Result := InputTarget(Ctrl).MouseWnd;
+    end;
+  Result.App := ApplicationOf(TargetForms);
+end;
+
 function ControlWindow(Ctrl: TObject; Fallback: HWND): HWND;
 begin
   while Ctrl <> nil do
@@ -648,9 +704,9 @@ begin
     if SameText(Op, 'idle') then
       Exit(ErrorReport(IdleOverNetworkError));
     if not SameText(Op, 'get') and not SameText(Op, 'set') and not SameText(Op, 'children') and
-      not SameText(Op, 'value') then
-      Exit(ErrorReport(Format('Unknown request op "%s"; use "get", "set", "value", "children", "forms" or ' +
-        '"pick".', [Op])));
+      not SameText(Op, 'value') and not SameText(Op, 'input') then
+      Exit(ErrorReport(Format('Unknown request op "%s"; use "get", "set", "value", "children", "input", ' +
+        '"idle", "forms" or "pick".', [Op])));
     // With "path", "address" is optional: the control the path starts at
     Ctrl := nil;
     if TryStrToUInt64(Request.GetValue<string>('address', ''), Address) then
@@ -663,6 +719,9 @@ begin
       Exit(ErrorReport('The request needs "address", the control.address of a report, or "path".'));
     if not ResolveRequestPath(VclTree, Request, Ctrl, PathMatches, Result) then
       Exit;
+
+    if SameText(Op, 'input') then
+      Exit(InputReply(InputTarget(Ctrl), Request));
 
     if SameText(Op, 'value') then
       Exit(ValueReply(Ctrl, Request));
@@ -727,6 +786,7 @@ procedure DelphiSpyRequest(Wnd: HWND; Request: PAnsiChar; ReplyWnd: HWND); stdca
 var
   Json: string;
 begin
+  RequestReplyWnd := ReplyWnd;
   try
     // Replies later, once the target is idle
     if HandleIdleRequest(RequestText(UTF8ToString(Request)), ReplyWnd,
@@ -739,7 +799,10 @@ begin
   except
     Json := ErrorReport(ExceptionText);
   end;
-  SendReply(ReplyWnd, Json);
+  RequestReplyWnd := 0;
+  // Empty if the reply comes later (op "input")
+  if Json <> '' then
+    SendReply(ReplyWnd, Json);
 end;
 
 function DelphiSpyProbe(Wnd: HWND): BOOL; stdcall;

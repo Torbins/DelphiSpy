@@ -173,6 +173,9 @@ bin\DelphiSpyCli.exe --pid 1234 --address $02A41B20 --set Font.Size=12
 bin\DelphiSpyCli.exe --process MyApp --caption "Customer*" --select "//btnSave" --get Enabled
 bin\DelphiSpyCli.exe --process MyApp --select "/frmMain//TButton[@Caption='OK']" --set Enabled=True
 bin\DelphiSpyCli.exe --process MyApp --wait-idle 10000 --select "//lblStatus" --get Caption   :: once the app is idle
+bin\DelphiSpyCli.exe --process MyApp --select "//edtName" --type "John Smith"
+bin\DelphiSpyCli.exe --process MyApp --select "//TButton[@Caption='OK']" --click
+bin\DelphiSpyCli.exe --process MyApp --keys "Ctrl+S"
 bin\DelphiSpyCli.exe --process MyApp --class TfrmMain --filter font --pretty   :: only the properties about fonts
 echo {"op":"get"} | bin\DelphiSpyCli.exe --process MyApp --request -
 ```
@@ -198,11 +201,16 @@ Action (one; without one, the target's report is printed):
 | `--list` | The forms that match, in `forms`, with `pid` and `process` added to each. |
 | `--set <property>=<value>` | Sets a property, by its path (`Caption`, `Font.Size`, `Panels[0].Text`). |
 | `--children` | The target's direct children. |
+| `--click`, `--right-click`, `--double-click` | Clicks the target: the center of the control, or with `--at` that point. |
+| `--type <text>` | Types text into the target, which is focused first. |
+| `--keys <keys>` | Presses keys in the target (focused first; for a form, its active control): chords separated by spaces, the keys of a chord by `+`, e.g. `"Ctrl+S"`, `"Tab Tab Enter"`, `"Alt+F4"`, `"Shift+Home Delete"`. |
 | `--request <file \| ->` | Each line of a UTF-8 file, or of stdin, is a JSON request (see below); `address` is the target's unless the request names one. Each reply is printed on a line. |
 
 `--address <address>` acts on another control of the target's process, by an address from an earlier report (`control.address`, or one of `parents` and `children`). `--filter <text>` keeps the properties whose path or value contains the text, not case sensitive, like the filter box of DelphiSpy.exe: `control.properties` becomes a flat list of every property that matches, members of object and record properties included (`Font.Size`, each without its own members), and `control.propertyFilter` gives the text. It applies to every report printed, also those of `--set` and `--request`. `--pretty` indents the JSON, `--timeout <ms>` sets how long the injector waits for the reply.
 
 `--wait-idle <ms>` first waits until the target is idle: it has processed the messages and input it had, and its `Application.OnIdle` ran (op `idle`, below). For UI automation: send input, wait, then read or act. The action follows the wait; without an action, the reply of the wait is printed (`{"ok":true,"idle":true,"waitedMs":2484}`). If the target isn't idle within `<ms>`, the reply has `"timeout":true`, the action is not done, and the exit code is 3 (`--get` writes the error to stderr).
+
+Input (`--click`, `--type`, `--keys`, see [Input](#input)) is posted inside the target, so it needs neither the foreground nor the mouse. Its reply comes once the target has processed it and is idle again, within `--wait-idle` or 10 s (exit code 3 if not; the input was sent all the same), or at once with `--no-wait`. A hidden or disabled control (or one with a hidden or disabled parent) gets no input, as with real input, unless `--force`.
 
 Exit codes: 0 every reply has `"ok":true`, 1 an error, 2 no arguments, 3 not idle within `--wait-idle`.
 
@@ -253,6 +261,24 @@ echo {"op":"idle","timeout":10000} | bin\x86\DelphiSpyInject.exe --hwnd 1715004 
 How (`Inspector\DelphiSpy.IdleWait.pas`): the inspector replies "pending" at once (the injector keeps waiting for the real reply) and posts a message to a message-only window of its own. Once that message is received, everything queued before it has been handled; the next idle that begins after it, and the OnIdle handler of that idle having returned, mean the target is idle. `Application.OnIdle` is wrapped meanwhile by a link that calls the application's handler; an idle whose handler was running when the message arrived (a handler that calls `Application.ProcessMessages`) doesn't count. The application's handler gets its place back once no one waits; if the application assigns `OnIdle` during a wait (a `TApplicationEvents` created, a handler that chains to the one it found), the link wraps the new one, and links stay valid for handlers that chain to them. Several waits may run at once.
 
 The reply is `{"ok":true,"idle":true,"waitedMs":N}`, or after the timeout `"ok":false` with `"timeout":true` and `"messageReceived"`: false if the target's message loop never got to the posted message (it is busy without pumping messages). Not idle in this sense: a modal loop that doesn't call `OnIdle` (a Windows message box, a menu being tracked, a window being dragged).
+
+### Input
+
+Op `input` sends simple input to its control (`Inspector\DelphiSpy.Input.pas`), with one of:
+
+| | |
+|---|---|
+| `"click": "left"` | also `"right"`, `"middle"`, `"double"`: `WM_MOUSEMOVE`, then the button's down and up messages, at the control's center or at `"x"`, `"y"` (physical screen coordinates). A graphic control (`TLabel`, `TSpeedButton`) gets them through its parent's window, a FireMonkey control through its form's. |
+| `"text": "..."` | `WM_CHAR` for each character (line breaks as Enter), to the control, focused first. |
+| `"keys": "Ctrl+S"` | `WM_KEYDOWN` and `WM_KEYUP` (`WM_SYSKEY*` with Alt) for the keys of each chord, to the focused control; `TranslateMessage` makes characters of them as for real keys. Keys: letters, digits, `F1`..`F24`, `Enter`, `Tab`, `Esc`, `Space`, `Backspace`, `Delete`, `Insert`, `Home`, `End`, `PageUp`, `PageDown`, `Left`, `Right`, `Up`, `Down`, `Apps`, `Num0`..`Num8`, `Plus`, `Minus`, or a character (`Ctrl+.`); modifiers `Ctrl`, `Shift`, `Alt`, `Win`. |
+
+```bat
+echo {"op":"input","path":"//edtName","text":"John"} | bin\x86\DelphiSpyInject.exe --hwnd 1715004 --timeout 15000 --request -
+```
+
+The messages are posted from inside the target, on its GUI thread, as the input would arrive: no window has to be in the foreground, the mouse doesn't move, and a locked or disconnected session is fine. The state of the modifier keys and mouse buttons (what `GetKeyState` returns while the messages are processed) is set by steps posted in between to a window of the inspector. Over the network the input works too, but the reply comes as soon as it is posted.
+
+The reply has `input` (the kind), `address`, `posted` (messages posted) and `focusError` if the control couldn't be focused; with `"wait"` (the default) and through `DelphiSpyInject.exe`, it comes once the input was processed and the target is idle again (as op `idle`, within `"timeout"` ms), with `idle` and `waitedMs`. `"force": true` sends input to a hidden or disabled control too, though a disabled window may still ignore it. Input can't reach a modal loop that isn't the application's own (a Windows message box), and it doesn't pass through low-level keyboard or mouse hooks, or `GetAsyncKeyState`.
 
 ### Control paths
 

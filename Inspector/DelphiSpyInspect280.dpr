@@ -16,6 +16,7 @@ uses
   DelphiSpy.Report in 'DelphiSpy.Report.pas',
   DelphiSpy.ControlPath in 'DelphiSpy.ControlPath.pas',
   DelphiSpy.IdleWait in 'DelphiSpy.IdleWait.pas',
+  DelphiSpy.Input in 'DelphiSpy.Input.pas',
   DelphiSpy.VclProperties in 'DelphiSpy.VclProperties.pas',
   DelphiSpy.Inspector in 'DelphiSpy.Inspector.pas';
 

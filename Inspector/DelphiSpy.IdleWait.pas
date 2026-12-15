@@ -40,15 +40,25 @@ unit DelphiSpy.IdleWait;
 interface
 
 uses
-  Winapi.Windows, System.SysUtils;
+  Winapi.Windows, System.SysUtils, System.JSON;
 
 // Op "idle" of Request (DelphiSpyRequest), with "timeout" in ms: sends the
 // pending reply and, later, the reply to ReplyWnd. False, doing nothing, for
 // other ops. FindApplication returns the target's TApplication, or nil.
 function HandleIdleRequest(const Request: string; ReplyWnd: HWND; const FindApplication: TFunc<TObject>): Boolean;
+// Starts a wait for Target (the TApplication) to be idle and sends the
+// pending reply to ReplyWnd, or the error reply. The idle reply gets the
+// pairs of Extra (owned), and its error messages start with Doing ('The
+// input was posted, but t'; '' for 'T').
+procedure StartIdleWait(Target: TObject; ReplyWnd: HWND; Timeout: Int64; Extra: TJSONObject; const Doing: string);
 // The TApplication that owns one of Forms (as Application.CreateForm makes
 // it), or nil
 function ApplicationOf(const Forms: TArray<TObject>): TObject;
+
+var
+  // The reply window of the request being handled (DelphiSpyRequest); 0 for
+  // requests over the network, which can't be replied to later
+  RequestReplyWnd: HWND;
 
 const
   IdleOverNetworkError = 'Op "idle" works through DelphiSpyInject.exe only: it replies once the target is ' +
@@ -57,7 +67,7 @@ const
 implementation
 
 uses
-  Winapi.Messages, System.Classes, System.Rtti, System.TypInfo, System.JSON, System.Generics.Collections,
+  Winapi.Messages, System.Classes, System.Rtti, System.TypInfo, System.Generics.Collections,
   DelphiSpy.Protocol, DelphiSpy.Target, DelphiSpy.Report;
 
 const
@@ -82,6 +92,10 @@ type
     // The posted message arrived, when IdleCount was Mark
     Received: Boolean;
     Mark: Int64;
+    // Added to the reply; the start of its error messages
+    Extra: TJSONObject;
+    Doing: string;
+    destructor Destroy; override;
   end;
 
 var
@@ -97,6 +111,12 @@ var
   IdleCount: Int64;
   Depth: Integer;
   NextId: Cardinal;
+
+destructor TWaiter.Destroy;
+begin
+  Extra.Free;
+  inherited;
+end;
 
 { OnIdle }
 
@@ -205,6 +225,15 @@ begin
   Result := GetTickCount64 - Waiter.Started;
 end;
 
+procedure AddExtra(Waiter: TWaiter; Obj: TJSONObject);
+var
+  Pair: TJSONPair;
+begin
+  if Waiter.Extra <> nil then
+    for Pair in Waiter.Extra do
+      Obj.AddPair(Pair.Clone as TJSONPair);
+end;
+
 procedure ReplyIdle(Waiter: TWaiter);
 var
   Obj: TJSONObject;
@@ -212,6 +241,7 @@ begin
   Obj := TJSONObject.Create;
   try
     AddBool(Obj, 'ok', True);
+    AddExtra(Waiter, Obj);
     AddBool(Obj, 'idle', True);
     AddInt(Obj, 'waitedMs', Elapsed(Waiter));
     Reply(Waiter, Obj.ToJSON);
@@ -228,11 +258,12 @@ begin
   try
     AddBool(Obj, 'ok', False);
     if Waiter.Received then
-      AddStr(Obj, 'error', Format('The target did not become idle within %d ms.',
-        [Waiter.Deadline - Waiter.Started]))
+      AddStr(Obj, 'error', Format('%she target did not become idle within %d ms.',
+        [Waiter.Doing, Waiter.Deadline - Waiter.Started]))
     else
-      AddStr(Obj, 'error', Format('The target did not become idle within %d ms: its message loop didn''t ' +
-        'even get to the message DelphiSpy posted.', [Waiter.Deadline - Waiter.Started]));
+      AddStr(Obj, 'error', Format('%she target did not become idle within %d ms: its message loop didn''t ' +
+        'even get to the message DelphiSpy posted.', [Waiter.Doing, Waiter.Deadline - Waiter.Started]));
+    AddExtra(Waiter, Obj);
     AddBool(Obj, 'timeout', True);
     AddBool(Obj, 'messageReceived', Waiter.Received);
     AddInt(Obj, 'waitedMs', Elapsed(Waiter));
@@ -393,28 +424,18 @@ begin
   Result := nil;
 end;
 
-function HandleIdleRequest(const Request: string; ReplyWnd: HWND; const FindApplication: TFunc<TObject>): Boolean;
+procedure StartIdleWait(Target: TObject; ReplyWnd: HWND; Timeout: Int64; Extra: TJSONObject; const Doing: string);
 var
-  Value: TJSONValue;
-  Timeout: Int64;
-  Target: TObject;
   Waiter: TWaiter;
+  Prefix: string;
 begin
-  Value := TJSONObject.ParseJSONValue(Request);
-  try
-    Result := (Value is TJSONObject) and SameText(TJSONObject(Value).GetValue<string>('op', ''), 'idle');
-    if not Result then
-      Exit;
-    Timeout := TJSONObject(Value).GetValue<Int64>('timeout', DefaultTimeout);
-  finally
-    Value.Free;
-  end;
-
   Waiter := nil;
+  Prefix := Doing;
+  if Prefix = '' then
+    Prefix := 'T';
   try
     if Timeout < 0 then
       Timeout := 0;
-    Target := FindApplication();
     if Target = nil then
       raise Exception.Create('Cannot wait for the target to be idle: its Application object wasn''t found ' +
         '(no form is owned by it).');
@@ -431,6 +452,9 @@ begin
     Waiter := TWaiter.Create;
     Waiter.Id := NextId;
     Waiter.ReplyWnd := ReplyWnd;
+    Waiter.Extra := Extra;
+    Extra := nil;
+    Waiter.Doing := Prefix;
     Waiter.Started := GetTickCount64;
     Waiter.Deadline := Waiter.Started + UInt64(Timeout);
     Waiters.Add(Waiter);
@@ -439,6 +463,7 @@ begin
     if not PostMessage(Window, WM_DELPHISPY_IDLE, Waiter.Id, 0) then
       RaiseLastOSError;
   except
+    Extra.Free;
     if Waiter <> nil then
     begin
       Waiters.Remove(Waiter);
@@ -449,10 +474,34 @@ begin
         except
         end;
     end;
-    SendReply(ReplyWnd, ErrorReport(ExceptionText));
+    if Doing <> '' then
+      SendReply(ReplyWnd, ErrorReport(Doing + ExceptionText))
+    else
+      SendReply(ReplyWnd, ErrorReport(ExceptionText));
     Exit;
   end;
   SendPending(ReplyWnd);
+end;
+
+function HandleIdleRequest(const Request: string; ReplyWnd: HWND; const FindApplication: TFunc<TObject>): Boolean;
+var
+  Value: TJSONValue;
+  Timeout: Int64;
+begin
+  Value := TJSONObject.ParseJSONValue(Request);
+  try
+    Result := (Value is TJSONObject) and SameText(TJSONObject(Value).GetValue<string>('op', ''), 'idle');
+    if not Result then
+      Exit;
+    Timeout := TJSONObject(Value).GetValue<Int64>('timeout', DefaultTimeout);
+  finally
+    Value.Free;
+  end;
+  try
+    StartIdleWait(FindApplication(), ReplyWnd, Timeout, nil, '');
+  except
+    SendReply(ReplyWnd, ErrorReport(ExceptionText));
+  end;
 end;
 
 initialization

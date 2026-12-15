@@ -26,6 +26,7 @@ contains
   DelphiSpy.Report in 'DelphiSpy.Report.pas',
   DelphiSpy.ControlPath in 'DelphiSpy.ControlPath.pas',
   DelphiSpy.IdleWait in 'DelphiSpy.IdleWait.pas',
+  DelphiSpy.Input in 'DelphiSpy.Input.pas',
   DelphiSpy.RttiAccess in 'DelphiSpy.RttiAccess.pas',
   DelphiSpy.VclRttiProperties in 'DelphiSpy.VclRttiProperties.pas',
   DelphiSpy.VclRttiInspector in 'DelphiSpy.VclRttiInspector.pas',

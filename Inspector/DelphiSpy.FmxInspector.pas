@@ -54,7 +54,7 @@ uses
   System.Types, System.SysUtils, System.Classes, System.TypInfo, System.Rtti, System.UITypes,
   System.UIConsts, System.JSON, System.Generics.Collections,
   DelphiSpy.Properties, DelphiSpy.Members, DelphiSpy.Target, DelphiSpy.MemoryManager, DelphiSpy.Report,
-  DelphiSpy.RttiAccess, DelphiSpy.ControlPath, DelphiSpy.IdleWait;
+  DelphiSpy.RttiAccess, DelphiSpy.ControlPath, DelphiSpy.IdleWait, DelphiSpy.Input;
 
 // TCommonCustomForm.InstanceSize of the FMX of this Delphi version. For
 // other versions (when DelphiSpy.FmxServer links the inspector) it isn't checked.
@@ -670,6 +670,42 @@ begin
   end;
 end;
 
+// For op "input" (DelphiSpy.Input): FireMonkey controls have no windows, the
+// form's window gets the input and passes it on
+function InputTarget(Obj, Form: TObject; FormWnd: HWND): TInputTarget;
+var
+  Mapping: TDpiMapping;
+begin
+  Result := Default(TInputTarget);
+  Result.Ctrl := Obj;
+  // AbsoluteEnabled and ParentedVisible take the parents into account
+  Result.Enabled := PropBool(Obj, 'AbsoluteEnabled', PropBool(Obj, 'Enabled', True));
+  Result.Visible := PropBool(Obj, 'ParentedVisible', PropBool(Obj, 'Visible', True));
+  if Form = nil then
+    FormWnd := 0;
+  Result.MouseWnd := FormWnd;
+  if FormWnd <> 0 then
+  begin
+    Mapping.Init(GetAncestor(FormWnd, GA_ROOT));
+    Result.Center := PhysicalScreenRect(Obj, Form, FormWnd, Mapping).CenterPoint;
+  end;
+  Result.Focus :=
+    procedure
+    begin
+      if IsControl(Obj) and PropBool(Obj, 'CanFocus', False) then
+        InvokeMethod(Obj, 'SetFocus', []);
+    end;
+  Result.KeyWindow :=
+    function: HWND
+    begin
+      // A native control (presentation) on the form has a window of its own
+      Result := GetFocus;
+      if (Result = 0) or ((Result <> FormWnd) and not IsChild(FormWnd, Result)) then
+        Result := FormWnd;
+    end;
+  Result.App := ApplicationOf(FmxTree.Forms());
+end;
+
 { Requests }
 
 // Finds the object at Address among the live objects of the forms, style
@@ -788,9 +824,9 @@ begin
     if SameText(Op, 'idle') then
       Exit(ErrorReport(IdleOverNetworkError));
     if not SameText(Op, 'get') and not SameText(Op, 'set') and not SameText(Op, 'children') and
-      not SameText(Op, 'value') then
-      Exit(ErrorReport(Format('Unknown request op "%s"; use "get", "set", "value", "children", "forms" or ' +
-        '"pick".', [Op])));
+      not SameText(Op, 'value') and not SameText(Op, 'input') then
+      Exit(ErrorReport(Format('Unknown request op "%s"; use "get", "set", "value", "children", "input", ' +
+        '"idle", "forms" or "pick".', [Op])));
     // With "path", "address" is optional: the control the path starts at
     Obj := nil;
     if TryStrToUInt64(Request.GetValue<string>('address', ''), Address) then
@@ -803,6 +839,14 @@ begin
       Exit(ErrorReport('The request needs "address", the control.address of a report, or "path".'));
     if not ResolveRequestPath(FmxTree, Request, Obj, PathMatches, Result) then
       Exit;
+
+    if SameText(Op, 'input') then
+    begin
+      Form := TopForm(Obj);
+      if Form <> nil then
+        FormWnd := FormWindow(Form, FormWnd);
+      Exit(InputReply(InputTarget(Obj, Form, FormWnd), Request));
+    end;
 
     if SameText(Op, 'value') then
       Exit(ValueReply(Obj, Request));
@@ -881,6 +925,7 @@ procedure DelphiSpyRequest(Wnd: HWND; Request: PAnsiChar; ReplyWnd: HWND); stdca
 var
   Json: string;
 begin
+  RequestReplyWnd := ReplyWnd;
   try
     // Replies later, once the target is idle
     if HandleIdleRequest(RequestText(UTF8ToString(Request)), ReplyWnd,
@@ -893,7 +938,10 @@ begin
   except
     Json := ErrorReport(ExceptionText);
   end;
-  SendReply(ReplyWnd, Json);
+  RequestReplyWnd := 0;
+  // Empty if the reply comes later (op "input")
+  if Json <> '' then
+    SendReply(ReplyWnd, Json);
 end;
 
 function DelphiSpyProbe(Wnd: HWND): BOOL; stdcall;
