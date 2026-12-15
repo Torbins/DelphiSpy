@@ -11,6 +11,7 @@ Shown for the picked control:
 - Published properties, the `TControl`/`TWinControl` properties the class doesn't publish (`Caption`, `Color`, `Visible`, `TabOrder`...), public record properties (`BoundsRect`, `ClientRect`), and **event handlers**, e.g. `OnClick = TfrmMain.btnSaveClick`. The handler is reported for the class that declares it (a base form, when forms inherit), with its unit.
 - Bound action and its `OnExecute` handler, class hierarchy, raw JSON, and a history of picks
 - **Parents**: the control tree of the form, unfolded down to the picked control, with all children of each parent on the way. Unfold any control to list its children (read from the target on demand). Select a control to inspect it instead.
+- **Forms**: the forms the inspected application has created, hidden ones too, with their class, caption and state; `>` marks the form of the inspected control. Select a form (or press Enter, or double-click it) to inspect it, then browse its controls on the **Parents** tab. The list is read again whenever the tab is shown, or with **Refresh**. It follows the application of the shown control, or the connected remote application while no local control is shown.
 
 Graphic controls (`TLabel`, `TSpeedButton`, `TImage`...) and disabled controls are found too. Delphi 10.4 (270), 11 (280), 12 (290) and 13 (370) targets are supported, both 32- and 64-bit. Delphi 13 jumped in its package numbering: its packages are `rtl370.bpl`, `vcl370.bpl` and `fmx370.bpl` (BDS 37.0), so its inspectors carry the suffix 370. So are the forms of FireMonkey applications, their controls, and the objects of the controls' styles.
 
@@ -124,7 +125,7 @@ DelphiSpy can't drag its finder onto a window on another computer, nor inject an
 
 2. Run the application. The server starts once the main message loop runs.
 3. In DelphiSpy, click **Connect...**. It lists the applications with `DelphiSpy.Server` on the local network (exe, process ID, computer, address). For a computer in another network, type its name or IP address (several, separated by `;`; an address ending in `.0` searches its /24 network) and click **Search**. Select one and **Connect**.
-4. **Forms...** lists the application's forms; pick one to inspect it, then browse its controls on the **Parents** tab. **F6** (or the first item of the Forms menu) inspects the control at the mouse cursor of the remote computer, for whoever sits there, or when you control it over remote desktop. Properties are read and edited as for local targets.
+4. DelphiSpy lists the application's forms on the **Forms** tab and inspects the first visible one (or the first form, if all are hidden). Select another to inspect it, then browse its controls on the **Parents** tab. **F6** inspects the control at the mouse cursor of the remote computer, for whoever sits there, or when you control it over remote desktop. Properties are read and edited as for local targets.
 
 The unit links DelphiSpy's inspector into the application, so nothing is injected: the inspector sees the application's own VCL (or FireMonkey). That works with and without runtime packages, with any memory manager, for 32- and 64-bit, and for any Delphi version the inspector compiles with (10.4, 11, 12 and 13 are tested). DelphiSpy and the application may be built with different Delphi versions.
 

@@ -91,27 +91,16 @@ object frmMain: TfrmMain
     object btnConnect: TButton
       Left = 560
       Top = 58
-      Width = 92
+      Width = 190
       Height = 25
-      Hint = 'Inspect an application on another computer that links DelphiSpy.Server or DelphiSpy.FmxServer'
+      Hint = 
+        'Inspect an application on another computer that links DelphiSpy.' +
+        'Server or DelphiSpy.FmxServer. The Forms tab lists its forms; F6' +
+        ' inspects its control at the mouse cursor.'
       Anchors = [akTop, akRight]
       Caption = 'Connect...'
       TabOrder = 4
       OnClick = btnConnectClick
-    end
-    object btnForms: TButton
-      Left = 658
-      Top = 58
-      Width = 92
-      Height = 25
-      Hint = 
-        'The forms of the connected application, and its control at the ' +
-        'mouse cursor (F6)'
-      Anchors = [akTop, akRight]
-      Caption = 'Forms...'
-      Enabled = False
-      TabOrder = 5
-      OnClick = btnFormsClick
     end
   end
   object pnlSummary: TPanel
@@ -265,6 +254,7 @@ object frmMain: TfrmMain
     ActivePage = tabProperties
     Align = alClient
     TabOrder = 2
+    OnChange = pgcDetailsChange
     object tabProperties: TTabSheet
       Caption = 'Properties'
       object pnlPropTools: TPanel
@@ -417,6 +407,85 @@ object frmMain: TfrmMain
         OnExpanding = tvParentsExpanding
       end
     end
+    object tabForms: TTabSheet
+      Caption = 'Forms'
+      object pnlFormsTools: TPanel
+        Left = 0
+        Top = 0
+        Width = 752
+        Height = 25
+        Align = alTop
+        BevelOuter = bvNone
+        TabOrder = 0
+        object lblFormsTarget: TLabel
+          AlignWithMargins = True
+          Left = 4
+          Top = 0
+          Width = 664
+          Height = 25
+          Margins.Left = 4
+          Margins.Top = 0
+          Margins.Right = 0
+          Margins.Bottom = 0
+          Align = alClient
+          AutoSize = False
+          EllipsisPosition = epEndEllipsis
+          Layout = tlCenter
+        end
+        object btnFormsRefresh: TButton
+          AlignWithMargins = True
+          Left = 672
+          Top = 0
+          Width = 80
+          Height = 25
+          Hint = 'List the forms of the inspected application again'
+          Margins.Left = 4
+          Margins.Top = 0
+          Margins.Right = 0
+          Margins.Bottom = 0
+          Align = alRight
+          Caption = 'Refresh'
+          TabOrder = 0
+          OnClick = btnFormsRefreshClick
+        end
+      end
+      object lvForms: TListView
+        Left = 0
+        Top = 25
+        Width = 752
+        Height = 274
+        Hint =
+          'The forms the inspected application has created, hidden ones to' +
+          'o. Select one to inspect it; > marks the form of the inspected c' +
+          'ontrol.'
+        Align = alClient
+        Columns = <
+          item
+            Caption = 'Form'
+            Width = 200
+          end
+          item
+            Caption = 'Class'
+            Width = 170
+          end
+          item
+            Caption = 'Caption'
+            Width = 250
+          end
+          item
+            Caption = 'State'
+            Width = 110
+          end>
+        HideSelection = False
+        ReadOnly = True
+        RowSelect = True
+        TabOrder = 1
+        ViewStyle = vsReport
+        OnDblClick = lvFormsDblClick
+        OnKeyDown = lvFormsKeyDown
+        OnSelectItem = lvFormsSelectItem
+      end
+    end
     object tabOwners: TTabSheet
       Caption = 'Owners'
       object tvOwners: TTreeView
@@ -497,6 +566,13 @@ object frmMain: TfrmMain
     Interval = 300
     OnTimer = tmrSelectTimer
     Left = 640
+    Top = 540
+  end
+  object tmrSelectForm: TTimer
+    Enabled = False
+    Interval = 300
+    OnTimer = tmrSelectFormTimer
+    Left = 576
     Top = 540
   end
 end

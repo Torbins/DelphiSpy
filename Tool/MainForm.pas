@@ -4,7 +4,7 @@ interface
 
 uses
   Winapi.Windows, Winapi.Messages, System.SysUtils, System.Classes, System.Types, System.JSON,
-  Vcl.Controls, Vcl.Forms, Vcl.StdCtrls, Vcl.ExtCtrls, Vcl.ComCtrls, Vcl.Graphics, Vcl.Menus,
+  Vcl.Controls, Vcl.Forms, Vcl.StdCtrls, Vcl.ExtCtrls, Vcl.ComCtrls, Vcl.Graphics,
   Finder, InjectRunner, DelphiSpy.RemoteClient;
 
 type
@@ -17,7 +17,6 @@ type
     btnCopyName: TButton;
     btnCopyJson: TButton;
     btnConnect: TButton;
-    btnForms: TButton;
     pnlSummary: TPanel;
     lblName: TLabel;
     edtName: TEdit;
@@ -46,6 +45,11 @@ type
     lvEvents: TListView;
     tabParents: TTabSheet;
     tvParents: TTreeView;
+    tabForms: TTabSheet;
+    pnlFormsTools: TPanel;
+    lblFormsTarget: TLabel;
+    btnFormsRefresh: TButton;
+    lvForms: TListView;
     tabOwners: TTabSheet;
     tvOwners: TTreeView;
     tabClasses: TTabSheet;
@@ -57,6 +61,7 @@ type
     sbStatus: TStatusBar;
     tmrFlash: TTimer;
     tmrSelect: TTimer;
+    tmrSelectForm: TTimer;
     procedure FormCreate(Sender: TObject);
     procedure FormDestroy(Sender: TObject);
     procedure chkStayOnTopClick(Sender: TObject);
@@ -80,7 +85,12 @@ type
     procedure tvParentsChange(Sender: TObject; Node: TTreeNode);
     procedure tmrSelectTimer(Sender: TObject);
     procedure btnConnectClick(Sender: TObject);
-    procedure btnFormsClick(Sender: TObject);
+    procedure pgcDetailsChange(Sender: TObject);
+    procedure btnFormsRefreshClick(Sender: TObject);
+    procedure lvFormsSelectItem(Sender: TObject; Item: TListItem; Selected: Boolean);
+    procedure lvFormsDblClick(Sender: TObject);
+    procedure lvFormsKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
+    procedure tmrSelectFormTimer(Sender: TObject);
   private
     FFinder: TFinderTool;
     FFrame: THighlightFrame;
@@ -91,8 +101,6 @@ type
     // local target. Requests about the report go there.
     FReportServer: string;
     FHistoryServers: TStringList; // parallel to FHistoryJson
-    FFormsMenu: TPopupMenu;
-    FFormAddresses: TStringList; // of FFormsMenu's items, by Tag
     FDefaultHint: string;
     FHoverWnd: HWND;
     FReport: TJSONObject;
@@ -105,6 +113,13 @@ type
     FExpanderImages: TImageList;
     FFillingParents: Boolean; // tvParents selection changes are not the user's
     FExpandAddress: string; // the control whose children are being requested
+    // The forms reply listed on the Forms tab; its forms are the Data of lvForms' items
+    FFormsReply: TJSONObject;
+    FFormsServer: string; // the TRemoteServer.ManagerId it came from, '' for a local target
+    FFormsWnd: HWND; // for a local target: the window the forms request went to
+    FFillingForms: Boolean; // lvForms selection changes are not the user's
+    FSelectFirstForm: Boolean; // inspect the first visible form once the forms are listed
+    procedure SelectFirstForm;
     procedure FinderPickMove(Sender: TObject; Wnd: HWND; const ScreenPt: TPoint);
     procedure FinderPickDone(Sender: TObject; Wnd: HWND; const ScreenPt: TPoint);
     procedure FinderPickCancel(Sender: TObject);
@@ -112,12 +127,17 @@ type
     procedure RequestDone(Sender: TObject);
     procedure ChildrenDone(Sender: TObject);
     procedure SelectDone(Sender: TObject);
-    procedure FormsDone(Sender: TObject);
-    procedure FormsMenuClick(Sender: TObject);
     procedure StartInspection(Wnd: HWND; const ScreenPt: TPoint);
     function StartRequest(Request: TJSONObject; OnDone: TNotifyEvent): Boolean;
     function StartRemoteRequest(Request: TJSONObject; OnDone: TNotifyEvent): Boolean;
+    function StartInjectRequest(Wnd: HWND; Request: TJSONObject; OnDone: TNotifyEvent): Boolean;
     function RemoteConnected: Boolean;
+    procedure LoadForms(Remote: Boolean = False);
+    procedure FormsListDone(Sender: TObject);
+    procedure FillForms(const Json, Server: string; Wnd: HWND);
+    procedure MarkCurrentForm;
+    function FormsMatchReport: Boolean;
+    procedure InspectForm(Item: TListItem);
     procedure PickRemote;
     procedure UpdateRemoteUI;
     procedure ServerGone;
@@ -369,8 +389,6 @@ procedure TfrmMain.FormCreate(Sender: TObject);
 begin
   FHistoryJson := TStringList.Create;
   FHistoryServers := TStringList.Create;
-  FFormAddresses := TStringList.Create;
-  FFormsMenu := TPopupMenu.Create(Self);
   FDefaultHint := lblHint.Caption;
   FExpanded := TStringList.Create;
   FExpanded.Sorted := True;
@@ -389,6 +407,7 @@ begin
   FFinder.OnPickCancel := FinderPickCancel;
   pgcDetails.ActivePage := tabProperties;
   ClearDetails;
+  lblFormsTarget.Caption := 'Pick a control of an application, or connect to one, to list its forms.';
 
   // DelphiSpy.exe --inspect <hwnd> <x> <y>: inspect without dragging (scripting, tests)
   if (ParamCount >= 4) and SameText(ParamStr(1), '--inspect') then
@@ -412,9 +431,9 @@ begin
       FClient.Free;
   end;
   FReport.Free;
+  FFormsReply.Free;
   FHistoryJson.Free;
   FHistoryServers.Free;
-  FFormAddresses.Free;
   FExpanded.Free;
 end;
 
@@ -574,6 +593,16 @@ begin
   FillParents(Control);
   FillOwners(Control);
   FillClasses(Control);
+  // The Forms tab follows the inspected application
+  if FormsMatchReport then
+    MarkCurrentForm
+  else if pgcDetails.ActivePage = tabForms then
+    // Not from inside the runner's OnTerminate handler
+    TThread.ForceQueue(nil,
+      procedure
+      begin
+        LoadForms;
+      end);
 
   if Server <> '' then
     lblTarget.Caption := Format('%s   PID %s   %s   on %s (remote)', [JStr(FReport, 'inspector'),
@@ -835,7 +864,6 @@ end;
 function TfrmMain.StartRequest(Request: TJSONObject; OnDone: TNotifyEvent): Boolean;
 var
   Wnd: HWND;
-  Injector: string;
 begin
   Result := False;
   if (FRunner <> nil) or not ReportOk then
@@ -855,6 +883,17 @@ begin
     Request.AddPair('hwnd', TJSONNumber.Create(Int64(Wnd)));
     Exit(StartRemoteRequest(Request, OnDone));
   end;
+  Result := StartInjectRequest(Wnd, Request, OnDone);
+end;
+
+// Sends Request to the local target that owns Wnd, through DelphiSpyInject.exe
+function TfrmMain.StartInjectRequest(Wnd: HWND; Request: TJSONObject; OnDone: TNotifyEvent): Boolean;
+var
+  Injector: string;
+begin
+  Result := False;
+  if FRunner <> nil then
+    Exit;
   if not IsWindow(Wnd) then
   begin
     ShowError('The target window no longer exists. Pick the control again.');
@@ -995,7 +1034,7 @@ begin
   if RemoteConnected then
   begin
     btnConnect.Caption := 'Disconnect';
-    lblHint.Caption := Format('Connected to %s. Forms... lists its forms; F6 inspects the control at ' +
+    lblHint.Caption := Format('Connected to %s. The Forms tab lists its forms; F6 inspects the control at ' +
       'its mouse cursor.', [FClient.Server.Caption]);
   end
   else
@@ -1004,7 +1043,6 @@ begin
     lblHint.Caption := FDefaultHint;
   end;
   lblHint.Hint := lblHint.Caption;
-  btnForms.Enabled := RemoteConnected;
 end;
 
 // On the main thread, after the server closed the connection
@@ -1045,20 +1083,10 @@ begin
     Exit;
   UpdateRemoteUI;
   ShowInfo('Connected to ' + FClient.Server.Caption + '.');
-  btnFormsClick(nil);
-end;
-
-procedure TfrmMain.btnFormsClick(Sender: TObject);
-var
-  Request: TJSONObject;
-begin
-  Request := TJSONObject.Create;
-  try
-    Request.AddPair('op', 'forms');
-    StartRemoteRequest(Request, FormsDone);
-  finally
-    Request.Free;
-  end;
+  // Lists its forms and inspects the first visible one
+  pgcDetails.ActivePage := tabForms;
+  LoadForms(True);
+  FSelectFirstForm := FRunner <> nil;
 end;
 
 procedure TfrmMain.PickRemote;
@@ -1074,75 +1102,302 @@ begin
   end;
 end;
 
-// Lists the forms in a menu below the Forms button, after the control at the
-// mouse cursor
-procedure TfrmMain.FormsDone(Sender: TObject);
+{ Forms tab: the forms of the inspected application, to switch between them }
+
+// Lists the forms of the application of the shown report, or of the connected
+// remote application when no local control is shown or Remote is True
+procedure TfrmMain.LoadForms(Remote: Boolean);
+var
+  Request: TJSONObject;
+  Wnd: HWND;
+begin
+  if FRunner <> nil then
+  begin
+    ShowInfo('Busy with another request; click Refresh on the Forms tab in a moment.');
+    Exit;
+  end;
+  Request := TJSONObject.Create;
+  try
+    Request.AddPair('op', 'forms');
+    if Remote then
+      StartRemoteRequest(Request, FormsListDone)
+    else if ReportOk and (FReportServer = '') then
+    begin
+      Wnd := HWND(FReport.GetValue<Int64>('window.hwnd', 0));
+      // The window of the report may be gone with its form; another listed form of the process will do
+      if not IsWindow(Wnd) and (FFormsServer = '') and IsWindow(FFormsWnd) and
+        (JStr(FFormsReply, 'process.pid') = JStr(FReport, 'process.pid')) then
+        Wnd := FFormsWnd;
+      if StartInjectRequest(Wnd, Request, FormsListDone) then
+        FFormsWnd := Wnd;
+    end
+    else if RemoteConnected then
+      StartRemoteRequest(Request, FormsListDone)
+    else if ReportOk then
+      ShowError(Format('Not connected to the application of this report (%s on %s). Connect to it again.',
+        [ExtractFileName(JStr(FReport, 'process.exe')), JStr(FReport, 'process.computer')]))
+    else
+      ShowInfo('Pick a control of an application, or connect to one, to list its forms.');
+  finally
+    Request.Free;
+  end;
+end;
+
+procedure TfrmMain.FormsListDone(Sender: TObject);
+var
+  Json, Error: string;
+  SelectFirst: Boolean;
+begin
+  Screen.Cursor := crDefault;
+  FRunner := nil;
+  SelectFirst := FSelectFirstForm;
+  FSelectFirstForm := False;
+  Json := TRequestRunner(Sender).Output;
+  ParseReply(Json, Error).Free;
+  if Error <> '' then
+  begin
+    ShowError(Error);
+    Exit;
+  end;
+  FillForms(Json, TRequestRunner(Sender).Server, FFormsWnd);
+  ShowInfo(Format('%s: %d forms', [ExtractFileName(JStr(FFormsReply, 'process.exe')), lvForms.Items.Count]));
+  if SelectFirst then
+    // Not from inside the runner's OnTerminate handler
+    TThread.ForceQueue(nil, SelectFirstForm);
+end;
+
+// Selects and inspects the first visible form, or the first form if all are hidden
+procedure TfrmMain.SelectFirstForm;
+var
+  Item, First: TListItem;
+begin
+  First := nil;
+  for Item in lvForms.Items do
+    if TJSONObject(Item.Data).GetValue<Boolean>('visible', True) then
+    begin
+      First := Item;
+      Break;
+    end;
+  if (First = nil) and (lvForms.Items.Count > 0) then
+    First := lvForms.Items[0];
+  if First = nil then
+    Exit;
+  FFillingForms := True;
+  try
+    lvForms.Selected := First;
+    lvForms.ItemFocused := First;
+  finally
+    FFillingForms := False;
+  end;
+  First.MakeVisible(False);
+  InspectForm(First);
+end;
+
+// Json is a reply to op "forms" from Server ('' for the local target that owns Wnd)
+procedure TfrmMain.FillForms(const Json, Server: string; Wnd: HWND);
 var
   Reply, Form: TJSONObject;
   Forms: TJSONArray;
   Element: TJSONValue;
-  Error, Caption: string;
-  Item: TMenuItem;
-  P: TPoint;
+  Item: TListItem;
+  State, Where: string;
+  Error: string;
 begin
-  Screen.Cursor := crDefault;
-  FRunner := nil;
-  Reply := ParseReply(TRequestRunner(Sender).Output, Error);
+  Reply := ParseReply(Json, Error);
+  if Reply = nil then
+    Exit;
+  tmrSelectForm.Enabled := False;
+  FFillingForms := True;
+  lvForms.Items.BeginUpdate;
   try
-    if Reply = nil then
-    begin
-      ShowError(Error);
-      Exit;
-    end;
-    FFormsMenu.Items.Clear;
-    FFormAddresses.Clear;
-    Item := TMenuItem.Create(FFormsMenu);
-    Item.Caption := Format('Control at the mouse cursor of %s'#9'F6', [JStr(Reply, 'process.computer')]);
-    Item.Tag := -1;
-    Item.OnClick := FormsMenuClick;
-    FFormsMenu.Items.Add(Item);
-    FFormsMenu.Items.NewBottomLine;
+    lvForms.Items.Clear; // before freeing the forms its items point to
+    FFormsReply.Free;
+    FFormsReply := Reply;
+    FFormsServer := Server;
+    FFormsWnd := Wnd;
     Forms := JArr(Reply, 'forms');
     if Forms <> nil then
       for Element in Forms do
       begin
         Form := Element as TJSONObject;
-        Caption := NameOrClass(Form);
-        if JStr(Form, 'caption') <> '' then
-          Caption := Caption + '   "' + JStr(Form, 'caption') + '"';
-        Item := TMenuItem.Create(FFormsMenu);
-        // No accelerators from "&" in names and captions
-        Item.Caption := StringReplace(Caption + ControlFlags(Form), '&', '&&', [rfReplaceAll]);
-        Item.Tag := FFormAddresses.Add(JStr(Form, 'address'));
-        Item.OnClick := FormsMenuClick;
-        FFormsMenu.Items.Add(Item);
+        Item := lvForms.Items.Add;
+        Item.Caption := NameOrClass(Form);
+        Item.SubItems.Add(JStr(Form, 'className'));
+        Item.SubItems.Add(JStr(Form, 'caption'));
+        State := '';
+        if not Form.GetValue<Boolean>('visible', True) then
+          State := 'hidden';
+        if not Form.GetValue<Boolean>('enabled', True) then
+        begin
+          if State <> '' then
+            State := State + ', ';
+          State := State + 'disabled';
+        end;
+        Item.SubItems.Add(State);
+        Item.Data := Form; // owned by FFormsReply, which outlives the list items
       end;
-    ShowInfo(Format('%s: %d forms', [FClient.Server.Caption, FFormAddresses.Count]));
   finally
-    Reply.Free;
+    lvForms.Items.EndUpdate;
+    FFillingForms := False;
   end;
-  P := btnForms.ClientToScreen(Point(0, btnForms.Height));
-  FFormsMenu.Popup(P.X, P.Y);
+  Where := JStr(Reply, 'process.exe');
+  if Server <> '' then
+    Where := Format('%s on %s (remote)', [ExtractFileName(Where), JStr(Reply, 'process.computer')]);
+  lblFormsTarget.Caption := Format('%s   PID %s   %d forms, listed at %s',
+    [Where, JStr(Reply, 'process.pid'), lvForms.Items.Count, TimeToStr(Time)]);
+  lblFormsTarget.Hint := lblFormsTarget.Caption;
+  tabForms.Caption := Format('Forms (%d)', [lvForms.Items.Count]);
+  MarkCurrentForm;
 end;
 
-procedure TfrmMain.FormsMenuClick(Sender: TObject);
-var
-  Index: Integer;
-  Request: TJSONObject;
+// Whether the Forms tab lists the forms of the application of the shown report
+function TfrmMain.FormsMatchReport: Boolean;
 begin
-  Index := TMenuItem(Sender).Tag;
-  if Index < 0 then
+  Result := ReportOk and (FFormsReply <> nil) and (FFormsServer = FReportServer) and
+    (JStr(FFormsReply, 'process.pid') = JStr(FReport, 'process.pid')) and
+    (JStr(FFormsReply, 'process.computer') = JStr(FReport, 'process.computer'));
+end;
+
+// Marks the form of the inspected control with "> ", and selects it if the
+// form itself is inspected
+procedure TfrmMain.MarkCurrentForm;
+var
+  Parents: TJSONArray;
+  Control: TJSONObject;
+  FormAddress: string;
+  Item, Current: TListItem;
+begin
+  FormAddress := '';
+  if FormsMatchReport then
   begin
-    PickRemote;
-    Exit;
+    Control := JObj(FReport, 'control');
+    // The outermost parent is the form; a form has none
+    Parents := JArr(Control, 'parents');
+    if (Parents <> nil) and (Parents.Count > 0) then
+      FormAddress := JStr(Parents.Items[Parents.Count - 1] as TJSONObject, 'address')
+    else
+      FormAddress := JStr(Control, 'address');
   end;
+  Current := nil;
+  tmrSelectForm.Enabled := False;
+  FFillingForms := True;
+  lvForms.Items.BeginUpdate;
+  try
+    for Item in lvForms.Items do
+    begin
+      Item.Caption := NameOrClass(TJSONObject(Item.Data));
+      if (FormAddress <> '') and (JStr(TJSONObject(Item.Data), 'address') = FormAddress) then
+      begin
+        Item.Caption := '> ' + Item.Caption;
+        Current := Item;
+      end;
+    end;
+    // Selecting the form of a control inspects the form; a selected form that
+    // is inspected already is left alone
+    if (Current <> nil) and (FormAddress = JStr(FReport, 'control.address')) then
+      lvForms.Selected := Current
+    else
+      lvForms.Selected := nil;
+    if Current <> nil then
+    begin
+      lvForms.ItemFocused := Current;
+      Current.MakeVisible(False);
+    end;
+  finally
+    lvForms.Items.EndUpdate;
+    FFillingForms := False;
+  end;
+end;
+
+procedure TfrmMain.InspectForm(Item: TListItem);
+var
+  Form, Request: TJSONObject;
+  Wnd: HWND;
+begin
+  if (Item = nil) or (FFormsReply = nil) then
+    Exit;
+  Form := TJSONObject(Item.Data);
+  Wnd := HWND(Form.GetValue<Int64>('hwnd', 0));
   Request := TJSONObject.Create;
   try
     Request.AddPair('op', 'get');
-    Request.AddPair('address', FFormAddresses[Index]);
-    StartRemoteRequest(Request, SelectDone);
+    Request.AddPair('address', JStr(Form, 'address'));
+    if FFormsServer <> '' then
+    begin
+      if not RemoteConnected or (FClient.Server.ManagerId <> FFormsServer) then
+      begin
+        ShowError(Format('Not connected to the application of these forms (%s on %s). Connect to it again.',
+          [ExtractFileName(JStr(FFormsReply, 'process.exe')), JStr(FFormsReply, 'process.computer')]));
+        Exit;
+      end;
+      if Wnd <> 0 then
+        Request.AddPair('hwnd', TJSONNumber.Create(Int64(Wnd)));
+      StartRemoteRequest(Request, SelectDone);
+    end
+    else
+    begin
+      // A form whose window isn't created is found through any window of its process
+      if not IsWindow(Wnd) then
+        Wnd := FFormsWnd;
+      if not IsWindow(Wnd) and ReportOk and (FReportServer = '') and FormsMatchReport then
+        Wnd := HWND(FReport.GetValue<Int64>('window.hwnd', 0));
+      if not IsWindow(Wnd) then
+      begin
+        ShowError('The application of these forms no longer has the windows they were listed with. ' +
+          'Click Refresh, or pick a control again.');
+        Exit;
+      end;
+      StartInjectRequest(Wnd, Request, SelectDone);
+    end;
   finally
     Request.Free;
+  end;
+end;
+
+procedure TfrmMain.pgcDetailsChange(Sender: TObject);
+begin
+  if pgcDetails.ActivePage = tabForms then
+    LoadForms;
+end;
+
+procedure TfrmMain.btnFormsRefreshClick(Sender: TObject);
+begin
+  LoadForms;
+end;
+
+procedure TfrmMain.lvFormsSelectItem(Sender: TObject; Item: TListItem; Selected: Boolean);
+begin
+  if FFillingForms or not Selected then
+    Exit;
+  // Lets arrow keys settle before inspecting
+  tmrSelectForm.Enabled := False;
+  tmrSelectForm.Enabled := True;
+end;
+
+procedure TfrmMain.tmrSelectFormTimer(Sender: TObject);
+begin
+  if FRunner <> nil then
+    Exit; // tries again on the next tick
+  tmrSelectForm.Enabled := False;
+  if (lvForms.Selected <> nil) and
+    (JStr(TJSONObject(lvForms.Selected.Data), 'address') <> JStr(FReport, 'control.address')) then
+    InspectForm(lvForms.Selected);
+end;
+
+// Inspects the selected form again, also when it is inspected already
+procedure TfrmMain.lvFormsDblClick(Sender: TObject);
+begin
+  tmrSelectForm.Enabled := False;
+  InspectForm(lvForms.Selected);
+end;
+
+procedure TfrmMain.lvFormsKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
+begin
+  if Key = VK_RETURN then
+  begin
+    Key := 0;
+    tmrSelectForm.Enabled := False;
+    InspectForm(lvForms.Selected);
   end;
 end;
 
