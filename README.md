@@ -8,6 +8,7 @@ Shown for the picked control:
 
 - **Name**, class and unit, and the module (exe/bpl) that defines the class
 - Owner path (`frmMain.fraHeader.btnSave`), parent path, and the owning form with its unit
+- **Select path**: paths that select the control, written like XPath, for `DelphiSpyCli.exe --select` (see [Control paths](#control-paths)): by name (`/frmMain//btnSave`), by the names of its parents (`/frmMain/pnlBottom/btnSave`), by classes (`/TfrmMain/TPanel[2]/TButton`), by its text (`/frmMain//TButton[@Caption='Save']`) and by another property that tells it apart (`Action`, `Hint`, `HelpKeyword`, `Tag`...). Only paths that select this control and no other are listed; **Copy path** copies the one shown.
 - Published properties, the `TControl`/`TWinControl` properties the class doesn't publish (`Caption`, `Color`, `Visible`, `TabOrder`...), public record properties (`BoundsRect`, `ClientRect`), and **event handlers**, e.g. `OnClick = TfrmMain.btnSaveClick`. The handler is reported for the class that declares it (a base form, when forms inherit), with its unit.
 - Bound action and its `OnExecute` handler, class hierarchy, raw JSON, and a history of picks
 - **Parents**: the control tree of the form, unfolded down to the picked control, with all children of each parent on the way. Unfold any control to list its children (read from the target on demand). Select a control to inspect it instead.
@@ -169,6 +170,8 @@ bin\DelphiSpyCli.exe --process MyApp --class TfrmMain --get Font.Size        :: 
 bin\DelphiSpyCli.exe --class "Tfrm*Edit" --children
 bin\DelphiSpyCli.exe --at 800,600                                   :: the control at a screen point
 bin\DelphiSpyCli.exe --pid 1234 --address $02A41B20 --set Font.Size=12
+bin\DelphiSpyCli.exe --process MyApp --caption "Customer*" --select "//btnSave" --get Enabled
+bin\DelphiSpyCli.exe --process MyApp --select "/frmMain//TButton[@Caption='OK']" --set Enabled=True
 bin\DelphiSpyCli.exe --process MyApp --class TfrmMain --filter font --pretty   :: only the properties about fonts
 echo {"op":"get"} | bin\DelphiSpyCli.exe --process MyApp --request -
 ```
@@ -182,8 +185,9 @@ Target:
 | `--caption <text>` | Caption of a form. |
 | `--class <name>` | Class name of a form (`TfrmMain`). |
 | `--at <x>,<y>` | The control at a point, in physical screen pixels. |
+| `--select <path>` | A control by its path, like XPath (see [Control paths](#control-paths)): within the form that `--caption` and `--class` choose, else within every form of the process; within the control of `--at` or `--address` if given. |
 
-Names, captions and classes take the wildcards `*` and `?`, match the whole text, and are not case sensitive. `--process`, `--caption` and `--class`, or `--pid`, `--caption` and `--class`, can be combined: the target is the first form that matches all of them, visible forms first (the forms of the process with the topmost window come first). With more than one match, the reply has `"matches"`, their number. `--at` stands alone. The forms come from op `forms`, so hidden forms are found too; without `--process` or `--pid`, though, only processes that have a window like the form are asked, which leaves out forms whose window isn't created yet.
+Names, captions and classes take the wildcards `*` and `?`, match the whole text, and are not case sensitive. `--process`, `--caption` and `--class`, or `--pid`, `--caption` and `--class`, can be combined: the target is the first form that matches all of them, visible forms first (the forms of the process with the topmost window come first). With more than one match, the reply has `"matches"`, their number. `--at` stands alone, but for `--select`. `--select` needs another target option: it never asks every Delphi process (nor the IDE). If the path selects nothing in the first form (or process) that matches, the next one is tried; if it selects more than one control, the first is the target, and the reply has `"pathMatches"`, their number. Every report lists, in `control.paths`, the paths that select its control, so a control found with `--at` or `--address` can be found again with `--select`. The forms come from op `forms`, so hidden forms are found too; without `--process` or `--pid`, though, only processes that have a window like the form are asked, which leaves out forms whose window isn't created yet.
 
 Action (one; without one, the target's report is printed):
 
@@ -232,6 +236,27 @@ echo {"op":"set","address":"$02A41B20","property":"Font.Size","value":"12"} | bi
 echo {"op":"set","address":"$02A41B20","property":"BoundsRect.Left","value":"20"} | bin\x86\DelphiSpyInject.exe --hwnd 1715004 --request -
 echo {"op":"set","address":"$02A41B20","property":"Panels[0].Text","value":"Ready"} | bin\x86\DelphiSpyInject.exe --hwnd 1715004 --request -
 ```
+
+### Control paths
+
+Instead of `"address"`, ops `get`, `set`, `value` and `children` take `"path"`, a path to the control written like XPath (`Inspector\DelphiSpy.ControlPath.pas`). With both, the path is looked for within the control of `"address"`. The reply has `"pathMatches"`; a path that selects nothing gives an error with `"notFound":true`.
+
+```bat
+echo {"op":"get","path":"/frmMain//btnSave"} | bin\x86\DelphiSpyInject.exe --hwnd 1715004 --request -
+```
+
+The tree is the application's forms and the parent-child nesting of their controls, as the Parents tab shows it (FireMonkey style objects included). A path is steps separated by `/` (children) or `//` (descendants at any depth); one that starts with `/` starts at the forms:
+
+| Path | Selects |
+|---|---|
+| `/frmMain//btnSave` | `btnSave` anywhere on `frmMain` |
+| `/frmMain/pnlBottom/btnSave` | by the names of all its parents |
+| `/TfrmMain/TPanel[2]/TButton[1]` | by classes; `[n]` counts the siblings that match, from 1; `[last()]` |
+| `//TButton[@Caption='OK']` | by a property: any property path of the report (`@Font.Name`, `@BoundsRect.Left`); values as reports show them, references to components by name (`@Action='actSave'`) |
+| `//*[contains(@Hint,'customer') and @Visible='True']` | also `!=`, `starts-with()`, `ends-with()`, `or`, `not()`, `(...)`, `[@Prop]` (not empty) |
+| `//btnSave/..` | `.` and `..`: the control itself and its parent |
+
+A step matches a control whose `Name`, FireMonkey `StyleName` or class name is the step, with the wildcards `*` and `?`, not case sensitive; `*` matches any control. Comparisons are not case sensitive either. Texts are quoted with `'` or `"` (a quote doubled inside); numbers and words need no quotes. Matches are in tree order: the forms' order, then depth first.
 
 `--request <file>` reads the request from a UTF-8 file instead. A `set` reply adds `"changed": {"property", "oldValue", "newValue"}`. Each property in a report has `name`, `path`, `kind` (`class` and `record` for object and record properties), `scope` (`field` for record fields, `item` for collection items) and `editable`. Object and record properties that unfold have their members in `properties`. `control.types` lists the names of the editable enumeration, set, color and cursor types, also those of members.
 

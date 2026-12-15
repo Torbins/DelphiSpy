@@ -13,10 +13,21 @@ program DelphiSpyCli;
     --caption <text>          caption of a form
     --class <name>            class name of a form (TfrmMain)
     --at <x>,<y>              the control at a point, in physical screen pixels
+    --select <path>           a control by a path like XPath (/frmMain//btnOk,
+                              //TButton[@Caption='OK']; see
+                              Inspector\DelphiSpy.ControlPath.pas): within the
+                              form that --caption or --class choose, else
+                              within every form of the process; within the
+                              control of --address or --at if given. It needs
+                              one of the other target options. Reports list paths that select
+                              their control in control.paths.
   Names, captions and classes take the wildcards * and ? and are not case
   sensitive. --process, --caption and --class, or --pid, --caption and --class,
   can be combined; the target is the first form that matches all of them,
-  visible forms first. --at stands alone.
+  visible forms first. --at stands alone, but for --select. If a path selects
+  nothing in the first form or process, the next one is tried; if it selects
+  more than one control, the first is the target and the reply has
+  "pathMatches".
 
   Action (one; without one, the target's report is printed):
     --get <property>          prints the value of a property (Caption,
@@ -72,9 +83,20 @@ const
     '  --caption <text>          caption of a form'#13#10 +
     '  --class <name>            class name of a form'#13#10 +
     '  --at <x>,<y>              the control at a point, in physical screen pixels'#13#10 +
+    '  --select <path>           a control on the form, by a path like XPath:'#13#10 +
+    '                              /frmMain//btnOk            by name'#13#10 +
+    '                              /frmMain/pnlBottom/btnOk   by the names of its parents'#13#10 +
+    '                              /TfrmMain/TPanel[2]/TButton  by classes, [n] from 1'#13#10 +
+    '                              //TButton[@Caption=''OK'']   by a property'#13#10 +
+    '                            a step matches a Name or class (* and ? work), / a child,'#13#10 +
+    '                            // any descendant; also [last()], [@Prop!=''x''],'#13#10 +
+    '                            [contains(@Prop,''x'')], starts-with(), and, or, not().'#13#10 +
+    '                            Reports list paths for their control in control.paths.'#13#10 +
     'Names, captions and classes take the wildcards * and ?, and are not case sensitive.'#13#10 +
     '--process, --caption and --class, or --pid, --caption and --class, combine; the'#13#10 +
-    'target is the first form that matches all of them, visible forms first.'#13#10 +
+    'target is the first form that matches all of them, visible forms first. --select'#13#10 +
+    'looks within that form (within every form of the process without --caption and'#13#10 +
+    '--class), or within the control of --at or --address.'#13#10 +
     ''#13#10 +
     'Action (without one, the report of the target is printed):'#13#10 +
     '  --get <property>          print the value of a property as plain text, not JSON'#13#10 +
@@ -96,6 +118,8 @@ const
     '  DelphiSpyCli.exe --pid 1234 --class TfrmOptions --set Caption=Options'#13#10 +
     '  DelphiSpyCli.exe --process MyApp --caption "Customer*" --list --pretty'#13#10 +
     '  DelphiSpyCli.exe --at 800,600'#13#10 +
+    '  DelphiSpyCli.exe --process MyApp --caption "Customer*" --select "//btnSave" --get Enabled'#13#10 +
+    '  DelphiSpyCli.exe --process MyApp --select "/frmMain//TButton[@Caption=''OK'']" --set Enabled=True'#13#10 +
     '  DelphiSpyCli.exe --process MyApp --class TfrmMain --filter font --pretty'#13#10;
 
 type
@@ -150,8 +174,8 @@ end;
 // The options this client knows, to catch typos
 procedure CheckArgs;
 const
-  WithValue: array[0..10] of string = ('process', 'pid', 'caption', 'class', 'at', 'get', 'set',
-    'request', 'address', 'timeout', 'filter');
+  WithValue: array[0..11] of string = ('process', 'pid', 'caption', 'class', 'at', 'get', 'set',
+    'request', 'address', 'timeout', 'filter', 'select');
   Flags: array[0..3] of string = ('list', 'children', 'pretty', 'help');
 var
   I: Integer;
@@ -391,6 +415,7 @@ begin
   FindArg('class', Result.ClassName);
   if Result.HasPid and (Result.Process <> '') then
     raise ECliError.Create('Give --pid or --process, not both.');
+  // Not every Delphi process, nor the IDE, is to be asked about a path
   if not Result.HasPid and (Result.Process = '') and (Result.Caption = '') and (Result.ClassName = '') then
     raise ECliError.Create('Name a target: --process, --pid, --caption, --class or --at. Run with --help ' +
       'for the options.');
@@ -500,11 +525,20 @@ end;
 { Main }
 
 type
+  // Where a path is looked for: within the control of Address, or within
+  // every form of the process of Wnd if Address is empty
+  TScope = record
+    Wnd: HWND;
+    Address: string;
+  end;
+
   TTarget = record
     Wnd: HWND; // where requests go
     Address: string;
     Report: string; // the report of the target, if it was read already
     Matches: Integer; // forms that matched
+    Path: string; // --select
+    Scopes: TArray<TScope>; // where Path is looked for, in turn
   end;
 
 procedure WriteTo(Handle: DWORD; const Text: string);
@@ -667,6 +701,82 @@ begin
   end;
 end;
 
+// The form's own window, unless it has none yet
+function FormWindow(const Found: TFoundForm): HWND;
+begin
+  Result := HWND(Found.Form.GetValue<Int64>('hwnd', 0));
+  if (Result = 0) or not IsWindow(Result) then
+    Result := Found.Via;
+end;
+
+function Scope(Wnd: HWND; const Address: string): TScope;
+begin
+  Result.Wnd := Wnd;
+  Result.Address := Address;
+end;
+
+// Sends Request to the target: with --select, with its path, to each scope
+// in turn until the path selects a control there
+function SendToTarget(var Target: TTarget; Request: TJSONObject): string;
+var
+  S: TScope;
+  Reply: TJSONObject;
+  I: Integer;
+begin
+  if Target.Path = '' then
+  begin
+    if Request.GetValue('address') = nil then
+      Request.AddPair('address', Target.Address);
+    Exit(SendRequest(Target.Wnd, Request.ToJSON));
+  end;
+  Result := '';
+  for I := 0 to High(Target.Scopes) do
+  begin
+    S := Target.Scopes[I];
+    Request.RemovePair('address').Free;
+    Request.RemovePair('path').Free;
+    if S.Address <> '' then
+      Request.AddPair('address', S.Address);
+    Request.AddPair('path', Target.Path);
+    Result := SendRequest(S.Wnd, Request.ToJSON);
+    Reply := ParseObject(Result);
+    try
+      if IsOk(Reply) or not Reply.GetValue<Boolean>('notFound', False) then
+      begin
+        // Where the requests that follow go
+        Target.Wnd := S.Wnd;
+        Target.Scopes := [S];
+        Exit;
+      end;
+    finally
+      Reply.Free;
+    end;
+  end;
+end;
+
+// The address of the control that --select selects, for requests that don't
+// take the path themselves
+procedure ResolveSelect(var Target: TTarget);
+var
+  Request, Reply: TJSONObject;
+begin
+  Request := TJSONObject.Create;
+  try
+    Request.AddPair('op', 'children');
+    Reply := ParseObject(SendToTarget(Target, Request));
+  finally
+    Request.Free;
+  end;
+  try
+    if not IsOk(Reply) then
+      raise ECliError.Create(Reply.GetValue<string>('error', ''));
+    Target.Address := Reply.GetValue<string>('address', '');
+    Target.Path := '';
+  finally
+    Reply.Free;
+  end;
+end;
+
 function Run: Boolean;
 var
   Filter: TFilter;
@@ -677,8 +787,10 @@ var
   List: TJSONArray;
   Reply, Request: TJSONObject;
   Actions, Eq: Integer;
-  FormWnd: HWND;
+  Pids: TList<Int64>;
+  Pid: Int64;
 begin
+  Target := Default(TTarget);
   Actions := Ord(HasFlag('list')) + Ord(FindArg('get', Text)) + Ord(FindArg('set', Text)) +
     Ord(HasFlag('children')) + Ord(FindArg('request', Text));
   if Actions > 1 then
@@ -687,7 +799,7 @@ begin
   if FindArg('at', Text) then
   begin
     if FindArg('pid', Line) or FindArg('process', Line) or FindArg('caption', Line) or FindArg('class', Line) then
-      raise ECliError.Create('--at stands alone: it can''t be combined with --process, --pid, --caption or --class.');
+      raise ECliError.Create('--at can''t be combined with --process, --pid, --caption or --class.');
     if HasFlag('list') then
       raise ECliError.Create('--list lists forms; it doesn''t take --at.');
     Target := TargetAtPoint(Text);
@@ -719,16 +831,34 @@ begin
         Text := Text + ' ' + Error;
       raise ECliError.Create(Text);
     end;
-    // The form's own window, unless it has none yet
     Found := Forms[0];
-    FormWnd := HWND(Found.Form.GetValue<Int64>('hwnd', 0));
-    if (FormWnd <> 0) and IsWindow(FormWnd) then
-      Target.Wnd := FormWnd
-    else
-      Target.Wnd := Found.Via;
+    Target.Wnd := FormWindow(Found);
     Target.Address := Found.Form.GetValue<string>('address', '');
     Target.Report := '';
     Target.Matches := Length(Forms);
+
+    // A path is looked for within each form that --caption or --class
+    // chose, else within all forms of each process
+    if (Filter.Caption <> '') or (Filter.ClassName <> '') then
+      for Found in Forms do
+        Target.Scopes := Target.Scopes + [Scope(FormWindow(Found), Found.Form.GetValue<string>('address', ''))]
+    else
+    begin
+      Pids := TList<Int64>.Create;
+      try
+        for Found in Forms do
+        begin
+          Pid := Found.Form.GetValue<Int64>('pid', 0);
+          if not Pids.Contains(Pid) then
+          begin
+            Pids.Add(Pid);
+            Target.Scopes := Target.Scopes + [Scope(FormWindow(Found), '')];
+          end;
+        end;
+      finally
+        Pids.Free;
+      end;
+    end;
   end;
 
   if FindArg('address', Address) then
@@ -737,8 +867,22 @@ begin
     Target.Report := '';
   end;
 
+  if FindArg('select', Target.Path) then
+  begin
+    if Trim(Target.Path) = '' then
+      raise ECliError.Create('--select needs a path, e.g. --select "/frmMain//btnOk".');
+    // Within the control of --at or --address
+    if (Target.Scopes = nil) or (Address <> '') then
+      Target.Scopes := [Scope(Target.Wnd, Target.Address)];
+    Target.Report := '';
+    // The forms that matched are a choice no longer: "pathMatches" tells
+    Target.Matches := 1;
+  end;
+
   if FindArg('request', Text) then
   begin
+    if Target.Path <> '' then
+      ResolveSelect(Target);
     Result := True;
     for Line in ReadInput(Text).Split([#10]) do
     begin
@@ -762,9 +906,8 @@ begin
     Request := TJSONObject.Create;
     try
       Request.AddPair('op', 'value');
-      Request.AddPair('address', Target.Address);
       Request.AddPair('property', Prop);
-      Text := SendRequest(Target.Wnd, Request.ToJSON);
+      Text := SendToTarget(Target, Request);
     finally
       Request.Free;
     end;
@@ -781,7 +924,6 @@ begin
 
   Request := TJSONObject.Create;
   try
-    Request.AddPair('address', Target.Address);
     if FindArg('set', Text) then
     begin
       Eq := Pos('=', Text);
@@ -798,7 +940,7 @@ begin
       Exit(Print(Target.Report))
     else
       Request.AddPair('op', 'get');
-    Text := SendRequest(Target.Wnd, Request.ToJSON);
+    Text := SendToTarget(Target, Request);
   finally
     Request.Free;
   end;

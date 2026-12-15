@@ -20,6 +20,13 @@ unit DelphiSpy.Inspector;
   "property" and "value": the whole value, which reports shorten past 300
   characters.
 
+  Instead of "address", these ops can name their control by "path", like
+  XPath: /frmMain//btnOk (DelphiSpy.ControlPath). With both, the path is
+  looked for within the control of "address". The reply then has
+  "pathMatches", how many controls the path selects (the first is used), and
+  an error reply for a path that selects nothing has "notFound":true. Reports
+  list paths that select their control in control.paths.
+
   Two ops need no address: "forms" replies with "forms", the target's forms
   (parentless windowed controls), and "pick" reports the control at the
   mouse cursor, or at "x" and "y" (physical screen coordinates) if given.
@@ -49,7 +56,7 @@ uses
   System.JSON, System.Generics.Collections,
   Vcl.Controls, Vcl.Forms,
   DelphiSpy.Protocol, DelphiSpy.Properties, DelphiSpy.Members, DelphiSpy.Target, DelphiSpy.MemoryManager,
-  DelphiSpy.Report, DelphiSpy.VclProperties;
+  DelphiSpy.Report, DelphiSpy.VclProperties, DelphiSpy.ControlPath;
 
 type
   TControlAccess = class(TControl);
@@ -92,6 +99,41 @@ begin
     Result := TCustomForm(Ctrl)
   else
     Result := nil;
+end;
+
+// The forms and their controls, for paths (DelphiSpy.ControlPath)
+function VclTree: TPathTree;
+begin
+  Result.Forms :=
+    function: TArray<TObject>
+    var
+      Form: TWinControl;
+    begin
+      Result := nil;
+      for Form in TargetForms do
+        Result := Result + [TObject(Form)];
+    end;
+  Result.Children :=
+    function(Obj: TObject): TArray<TObject>
+    var
+      I: Integer;
+    begin
+      Result := nil;
+      if IsKindOf(Obj, TWinControl) then
+      begin
+        SetLength(Result, TWinControl(Obj).ControlCount);
+        for I := 0 to High(Result) do
+          Result[I] := TWinControl(Obj).Controls[I];
+      end;
+    end;
+  Result.Parent :=
+    function(Obj: TObject): TObject
+    begin
+      if IsKindOf(Obj, TControl) then
+        Result := TControl(Obj).Parent
+      else
+        Result := nil;
+    end;
 end;
 
 { Naming }
@@ -201,6 +243,7 @@ begin
   AddStr(Result, 'address', AddressText(Ctrl));
   AddStr(Result, 'path', ComponentPath(Ctrl));
   AddStr(Result, 'parentPath', ParentPath(Ctrl));
+  Result.AddPair('paths', ControlPathsJson(VclTree, Ctrl));
   AddStr(Result, 'text', Shorten(TControlAccess(Ctrl).Text));
   AddStr(Result, 'hint', Shorten(Ctrl.Hint));
   AddBool(Result, 'visible', Ctrl.Visible);
@@ -419,6 +462,8 @@ var
   Address: UInt64;
   Root: TWinControl;
   Ctrl: TControl;
+  Found: TObject;
+  PathMatches: Integer;
 begin
   Root := WindowControl(Wnd);
 
@@ -437,12 +482,20 @@ begin
       not SameText(Op, 'value') then
       Exit(ErrorReport(Format('Unknown request op "%s"; use "get", "set", "value", "children", "forms" or ' +
         '"pick".', [Op])));
-    if not TryStrToUInt64(Request.GetValue<string>('address', ''), Address) then
-      Exit(ErrorReport('The request needs "address", the control.address of a report.'));
-
-    Ctrl := FindLiveControl(Pointer(NativeUInt(Address)), Root);
-    if Ctrl = nil then
-      Exit(ErrorReport('The control no longer exists (it may have been destroyed). Pick it again.'));
+    // With "path", "address" is optional: the control the path starts at
+    Ctrl := nil;
+    if TryStrToUInt64(Request.GetValue<string>('address', ''), Address) then
+    begin
+      Ctrl := FindLiveControl(Pointer(NativeUInt(Address)), Root);
+      if Ctrl = nil then
+        Exit(ErrorReport('The control no longer exists (it may have been destroyed). Pick it again.'));
+    end
+    else if Request.GetValue<string>('path', '') = '' then
+      Exit(ErrorReport('The request needs "address", the control.address of a report, or "path".'));
+    Found := Ctrl;
+    if not ResolveRequestPath(VclTree, Request, Found, PathMatches, Result) then
+      Exit;
+    Ctrl := TControl(Found);
 
     if SameText(Op, 'value') then
       Exit(ValueReply(Ctrl, Request));
@@ -453,6 +506,8 @@ begin
       try
         AddBool(Report, 'ok', True);
         AddStr(Report, 'address', AddressText(Ctrl));
+        if PathMatches > 0 then
+          AddInt(Report, 'pathMatches', PathMatches);
         Report.AddPair('children', ChildrenJson(Ctrl));
         Result := Report.ToJSON;
       finally
@@ -470,6 +525,8 @@ begin
 
     Report := NewReport(Ctrl, ControlWindow(Ctrl, Wnd));
     try
+      if PathMatches > 0 then
+        AddInt(Report, 'pathMatches', PathMatches);
       if Changed <> nil then
       begin
         Report.AddPair('changed', Changed);

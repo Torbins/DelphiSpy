@@ -2,7 +2,8 @@ unit DelphiSpy.FmxInspector;
 
 { The inspector of FireMonkey targets, the counterpart of DelphiSpy.Inspector.
   It runs inside the target, on the GUI thread of the picked form, and has the
-  same exports and requests (get, set, children, forms, pick).
+  same exports and requests (get, set, value, children, forms, pick, by
+  address or by path).
 
   It links no FMX unit. Initializing a second FireMonkey in the target (its
   platform services, windows and OLE) would be too intrusive for the
@@ -53,7 +54,7 @@ uses
   System.Types, System.SysUtils, System.Classes, System.TypInfo, System.Rtti, System.UITypes,
   System.UIConsts, System.JSON, System.Generics.Collections,
   DelphiSpy.Properties, DelphiSpy.Members, DelphiSpy.Target, DelphiSpy.MemoryManager, DelphiSpy.Report,
-  DelphiSpy.RttiAccess;
+  DelphiSpy.RttiAccess, DelphiSpy.ControlPath;
 
 // TCommonCustomForm.InstanceSize of the FMX of this Delphi version. For
 // other versions (when DelphiSpy.FmxServer links the inspector) it isn't checked.
@@ -348,6 +349,31 @@ begin
       Result := Result + [Item];
 end;
 
+// The forms and their objects, style objects included, for paths
+// (DelphiSpy.ControlPath)
+function FmxTree: TPathTree;
+begin
+  Result.Forms :=
+    function: TArray<TObject>
+    var
+      Item: TFormWindow;
+    begin
+      Result := nil;
+      for Item in TargetForms do
+        Result := Result + [Item.Form];
+    end;
+  Result.Children :=
+    function(Obj: TObject): TArray<TObject>
+    begin
+      Result := ChildrenOf(Obj);
+    end;
+  Result.Parent :=
+    function(Obj: TObject): TObject
+    begin
+      Result := ParentOf(Obj);
+    end;
+end;
+
 { Coordinates }
 
 // Pixels per dp of the form's window
@@ -534,6 +560,7 @@ begin
   AddStr(Result, 'address', AddressText(Obj));
   AddStr(Result, 'path', ComponentPath(TComponent(Obj)));
   AddStr(Result, 'parentPath', ParentPath(Obj));
+  Result.AddPair('paths', ControlPathsJson(FmxTree, Obj));
   if PropString(Obj, 'Text', Text) or PropString(Obj, 'Caption', Text) then
     AddStr(Result, 'text', Shorten(Text));
   if PropString(Obj, 'Hint', Text) then
@@ -740,6 +767,7 @@ var
   Address: UInt64;
   FormWnd: HWND;
   Root, Obj, Form: TObject;
+  PathMatches: Integer;
 begin
   Root := WindowForm(Wnd, FormWnd);
   if (Root <> nil) and not CheckTarget(Root, Result) then
@@ -760,12 +788,18 @@ begin
       not SameText(Op, 'value') then
       Exit(ErrorReport(Format('Unknown request op "%s"; use "get", "set", "value", "children", "forms" or ' +
         '"pick".', [Op])));
-    if not TryStrToUInt64(Request.GetValue<string>('address', ''), Address) then
-      Exit(ErrorReport('The request needs "address", the control.address of a report.'));
-
-    Obj := FindLiveObject(Pointer(NativeUInt(Address)), Root);
-    if Obj = nil then
-      Exit(ErrorReport('The control no longer exists (it may have been destroyed). Pick it again.'));
+    // With "path", "address" is optional: the control the path starts at
+    Obj := nil;
+    if TryStrToUInt64(Request.GetValue<string>('address', ''), Address) then
+    begin
+      Obj := FindLiveObject(Pointer(NativeUInt(Address)), Root);
+      if Obj = nil then
+        Exit(ErrorReport('The control no longer exists (it may have been destroyed). Pick it again.'));
+    end
+    else if Request.GetValue<string>('path', '') = '' then
+      Exit(ErrorReport('The request needs "address", the control.address of a report, or "path".'));
+    if not ResolveRequestPath(FmxTree, Request, Obj, PathMatches, Result) then
+      Exit;
 
     if SameText(Op, 'value') then
       Exit(ValueReply(Obj, Request));
@@ -776,6 +810,8 @@ begin
       try
         AddBool(Report, 'ok', True);
         AddStr(Report, 'address', AddressText(Obj));
+        if PathMatches > 0 then
+          AddInt(Report, 'pathMatches', PathMatches);
         Report.AddPair('children', ChildrenJson(Obj, IsStyleObject(Obj)));
         Result := Report.ToJSON;
       finally
@@ -798,6 +834,8 @@ begin
       FormWnd := Wnd;
     Report := NewReport(Obj, FormWnd);
     try
+      if PathMatches > 0 then
+        AddInt(Report, 'pathMatches', PathMatches);
       if Changed <> nil then
       begin
         Report.AddPair('changed', Changed);

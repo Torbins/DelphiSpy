@@ -34,6 +34,9 @@ type
     edtModule: TEdit;
     lblText: TLabel;
     edtText: TEdit;
+    lblSelect: TLabel;
+    cmbPaths: TComboBox;
+    btnCopyPath: TButton;
     pgcDetails: TPageControl;
     tabProperties: TTabSheet;
     pnlPropTools: TPanel;
@@ -66,6 +69,8 @@ type
     procedure FormDestroy(Sender: TObject);
     procedure chkStayOnTopClick(Sender: TObject);
     procedure btnCopyNameClick(Sender: TObject);
+    procedure btnCopyPathClick(Sender: TObject);
+    procedure cmbPathsDrawItem(Control: TWinControl; Index: Integer; Rect: TRect; State: TOwnerDrawState);
     procedure btnCopyJsonClick(Sender: TObject);
     procedure edtFilterChange(Sender: TObject);
     procedure lbHistoryClick(Sender: TObject);
@@ -115,6 +120,8 @@ type
     FExpandAddress: string; // the control whose children are being requested
     // The forms reply listed on the Forms tab; its forms are the Data of lvForms' items
     FFormsReply: TJSONObject;
+    // The kinds of cmbPaths' paths (control.paths)
+    FPathKinds: TArray<string>;
     FFormsServer: string; // the TRemoteServer.ManagerId it came from, '' for a local target
     FFormsWnd: HWND; // for a local target: the window the forms request went to
     FFillingForms: Boolean; // lvForms selection changes are not the user's
@@ -155,6 +162,7 @@ type
     procedure ShowError(const Msg: string);
     procedure ShowInfo(const Msg: string);
     procedure ClearDetails;
+    procedure FillPaths(Control: TJSONObject);
     procedure FillProperties;
     procedure FillEvents(Control: TJSONObject);
     procedure FillParents(Control: TJSONObject);
@@ -588,6 +596,7 @@ begin
   edtParents.Text := JStr(Control, 'parentPath');
   edtModule.Text := JStr(Control, 'module');
   edtText.Text := JStr(Control, 'text');
+  FillPaths(Control);
   FillProperties;
   FillEvents(Control);
   FillParents(Control);
@@ -655,6 +664,9 @@ begin
   edtParents.Text := '';
   edtModule.Text := '';
   edtText.Text := '';
+  cmbPaths.Items.Clear;
+  FPathKinds := nil;
+  btnCopyPath.Enabled := False;
   lvProperties.Items.Clear;
   lvEvents.Items.Clear;
   FFillingParents := True;
@@ -1546,6 +1558,81 @@ procedure TfrmMain.btnCopyNameClick(Sender: TObject);
 begin
   if edtName.Text <> '' then
     Clipboard.AsText := edtName.Text;
+end;
+
+procedure TfrmMain.btnCopyPathClick(Sender: TObject);
+begin
+  if cmbPaths.ItemIndex >= 0 then
+    Clipboard.AsText := cmbPaths.Items[cmbPaths.ItemIndex];
+end;
+
+// The control's paths (control.paths), the first one selected
+procedure TfrmMain.FillPaths(Control: TJSONObject);
+var
+  Element: TJSONValue;
+  Item: TJSONObject;
+begin
+  cmbPaths.Items.BeginUpdate;
+  try
+    cmbPaths.Items.Clear;
+    FPathKinds := nil;
+    if Control.GetValue('paths') is TJSONArray then
+      for Element in TJSONArray(Control.GetValue('paths')) do
+        if Element is TJSONObject then
+        begin
+          Item := TJSONObject(Element);
+          cmbPaths.Items.Add(JStr(Item, 'path'));
+          FPathKinds := FPathKinds + [JStr(Item, 'kind')];
+        end;
+  finally
+    cmbPaths.Items.EndUpdate;
+  end;
+  if cmbPaths.Items.Count > 0 then
+    cmbPaths.ItemIndex := 0;
+  btnCopyPath.Enabled := cmbPaths.Items.Count > 0;
+end;
+
+// The path, and what it selects by, grayed, on the right
+procedure TfrmMain.cmbPathsDrawItem(Control: TWinControl; Index: Integer; Rect: TRect; State: TOwnerDrawState);
+const
+  KindTexts: array[0..4, 0..1] of string = (('name', 'by name'), ('names', 'by parent names'),
+    ('classes', 'by classes'), ('text', 'by text'), ('property', 'by property'));
+var
+  Canvas: TCanvas;
+  Kind: string;
+  I, KindWidth: Integer;
+  TextRect: TRect;
+begin
+  Canvas := cmbPaths.Canvas;
+  Canvas.FillRect(Rect);
+  if (Index < 0) or (Index >= cmbPaths.Items.Count) then
+    Exit;
+  Kind := '';
+  if Index < Length(FPathKinds) then
+  begin
+    Kind := FPathKinds[Index];
+    for I := Low(KindTexts) to High(KindTexts) do
+      if KindTexts[I, 0] = Kind then
+        Kind := KindTexts[I, 1];
+  end;
+  KindWidth := 0;
+  if Kind <> '' then
+  begin
+    KindWidth := Canvas.TextWidth(Kind) + 12;
+    if not (odSelected in State) then
+      Canvas.Font.Color := clGrayText;
+    TextRect := Rect;
+    TextRect.Left := TextRect.Right - KindWidth;
+    DrawText(Canvas.Handle, PChar(Kind), -1, TextRect, DT_SINGLELINE or DT_VCENTER or DT_RIGHT or DT_NOPREFIX);
+    Canvas.Font.Color := cmbPaths.Font.Color;
+    if odSelected in State then
+      Canvas.Font.Color := clHighlightText;
+  end;
+  TextRect := Rect;
+  Inc(TextRect.Left, 3);
+  Dec(TextRect.Right, KindWidth + 4);
+  DrawText(Canvas.Handle, PChar(cmbPaths.Items[Index]), -1, TextRect,
+    DT_SINGLELINE or DT_VCENTER or DT_NOPREFIX or DT_END_ELLIPSIS);
 end;
 
 procedure TfrmMain.btnCopyJsonClick(Sender: TObject);

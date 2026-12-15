@@ -2,7 +2,7 @@ object frmMain: TfrmMain
   Left = 0
   Top = 0
   Caption = 'DelphiSpy - Delphi VCL and FireMonkey control inspector'
-  ClientHeight = 668
+  ClientHeight = 695
   ClientWidth = 760
   Color = clBtnFace
   Constraints.MinHeight = 480
@@ -107,7 +107,7 @@ object frmMain: TfrmMain
     Left = 0
     Top = 88
     Width = 760
-    Height = 232
+    Height = 259
     Align = alTop
     BevelOuter = bvNone
     TabOrder = 1
@@ -166,6 +166,13 @@ object frmMain: TfrmMain
       Width = 22
       Height = 15
       Caption = 'Text'
+    end
+    object lblSelect: TLabel
+      Left = 10
+      Top = 233
+      Width = 58
+      Height = 15
+      Caption = 'Select path'
     end
     object edtName: TEdit
       Left = 96
@@ -245,10 +252,36 @@ object frmMain: TfrmMain
       ReadOnly = True
       TabOrder = 7
     end
+    object cmbPaths: TComboBox
+      Left = 96
+      Top = 229
+      Width = 558
+      Height = 23
+      Hint = 
+        'Paths that select this control, like XPath: give one to DelphiSp' +
+        'yCli.exe --select'
+      Style = csOwnerDrawFixed
+      Anchors = [akLeft, akTop, akRight]
+      ItemHeight = 17
+      TabOrder = 8
+      OnDrawItem = cmbPathsDrawItem
+    end
+    object btnCopyPath: TButton
+      Left = 658
+      Top = 228
+      Width = 92
+      Height = 25
+      Hint = 'Copy the selected path'
+      Anchors = [akTop, akRight]
+      Caption = 'Copy path'
+      Enabled = False
+      TabOrder = 9
+      OnClick = btnCopyPathClick
+    end
   end
   object pgcDetails: TPageControl
     Left = 0
-    Top = 320
+    Top = 347
     Width = 760
     Height = 329
     ActivePage = tabProperties

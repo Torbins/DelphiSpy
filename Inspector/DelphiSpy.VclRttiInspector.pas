@@ -4,7 +4,8 @@ unit DelphiSpy.VclRttiInspector;
   counterpart of DelphiSpy.Inspector (which the package inspectors and
   DelphiSpy.Server link). It runs inside the target, on the GUI thread that
   owns the picked window, and has the same exports and requests (get, set,
-  children, forms, pick) and the same reports.
+  value, children, forms, pick, by address or by path) and the same
+  reports.
 
   It links no VCL unit. The target links the VCL statically, so a VCL of the
   inspector's own would be a second copy, whose code, run on the target's
@@ -45,7 +46,7 @@ implementation
 uses
   System.Types, System.SysUtils, System.Classes, System.Rtti, System.JSON, System.Generics.Collections,
   DelphiSpy.Members, DelphiSpy.Target, DelphiSpy.MemoryManager, DelphiSpy.Report,
-  DelphiSpy.RttiAccess, DelphiSpy.VclRttiProperties;
+  DelphiSpy.RttiAccess, DelphiSpy.VclRttiProperties, DelphiSpy.ControlPath;
 
 // TControl.InstanceSize and TWinControl.InstanceSize of the VCL of this
 // Delphi version
@@ -230,6 +231,30 @@ begin
     Result := nil;
 end;
 
+// The forms and their controls, for paths (DelphiSpy.ControlPath)
+function VclTree: TPathTree;
+begin
+  Result.Forms :=
+    function: TArray<TObject>
+    begin
+      Result := TargetForms;
+    end;
+  Result.Children :=
+    function(Obj: TObject): TArray<TObject>
+    var
+      I: Integer;
+    begin
+      SetLength(Result, ChildCount(Obj));
+      for I := 0 to High(Result) do
+        Result[I] := ChildAt(Obj, I);
+    end;
+  Result.Parent :=
+    function(Obj: TObject): TObject
+    begin
+      Result := ParentOf(Obj);
+    end;
+end;
+
 { Naming }
 
 function DisplayName(C: TObject): string;
@@ -338,6 +363,7 @@ begin
   AddStr(Result, 'address', AddressText(Ctrl));
   AddStr(Result, 'path', ComponentPath(TComponent(Ctrl)));
   AddStr(Result, 'parentPath', ParentPath(Ctrl));
+  Result.AddPair('paths', ControlPathsJson(VclTree, Ctrl));
   AddStr(Result, 'text', Shorten(ControlText(Ctrl)));
   if not PropString(Ctrl, 'Hint', Hint) then
     Hint := '';
@@ -601,6 +627,7 @@ var
   Op: string;
   Address: UInt64;
   Root, Ctrl: TObject;
+  PathMatches: Integer;
 begin
   Root := WindowControl(Wnd);
   if (Root <> nil) and not CheckTarget(Root, Result) then
@@ -621,12 +648,18 @@ begin
       not SameText(Op, 'value') then
       Exit(ErrorReport(Format('Unknown request op "%s"; use "get", "set", "value", "children", "forms" or ' +
         '"pick".', [Op])));
-    if not TryStrToUInt64(Request.GetValue<string>('address', ''), Address) then
-      Exit(ErrorReport('The request needs "address", the control.address of a report.'));
-
-    Ctrl := FindLiveControl(Pointer(NativeUInt(Address)), Root);
-    if Ctrl = nil then
-      Exit(ErrorReport('The control no longer exists (it may have been destroyed). Pick it again.'));
+    // With "path", "address" is optional: the control the path starts at
+    Ctrl := nil;
+    if TryStrToUInt64(Request.GetValue<string>('address', ''), Address) then
+    begin
+      Ctrl := FindLiveControl(Pointer(NativeUInt(Address)), Root);
+      if Ctrl = nil then
+        Exit(ErrorReport('The control no longer exists (it may have been destroyed). Pick it again.'));
+    end
+    else if Request.GetValue<string>('path', '') = '' then
+      Exit(ErrorReport('The request needs "address", the control.address of a report, or "path".'));
+    if not ResolveRequestPath(VclTree, Request, Ctrl, PathMatches, Result) then
+      Exit;
 
     if SameText(Op, 'value') then
       Exit(ValueReply(Ctrl, Request));
@@ -637,6 +670,8 @@ begin
       try
         AddBool(Report, 'ok', True);
         AddStr(Report, 'address', AddressText(Ctrl));
+        if PathMatches > 0 then
+          AddInt(Report, 'pathMatches', PathMatches);
         Report.AddPair('children', ChildrenJson(Ctrl));
         Result := Report.ToJSON;
       finally
@@ -654,6 +689,8 @@ begin
 
     Report := NewReport(Ctrl, ControlWindow(Ctrl, Wnd));
     try
+      if PathMatches > 0 then
+        AddInt(Report, 'pathMatches', PathMatches);
       if Changed <> nil then
       begin
         Report.AddPair('changed', Changed);
