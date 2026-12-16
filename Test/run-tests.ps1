@@ -9,6 +9,8 @@ param([string]$Only = '*')
 
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path $PSScriptRoot
+# The targets read the test adapters (Test\Adapters\TestListView.json) too
+$env:DELPHISPY_ADAPTERS = "$Root\Test\Adapters"
 
 Add-Type -TypeDefinition @'
 using System;
@@ -426,6 +428,37 @@ foreach ($v in $variants) {
         Check 'tree node Level' (SubProp $r 'Items[1].Level').value '1'
         $s = SetProp $v.Arch $r 'Items[1].Text' 'Changed node'
         Check 'set tree node Text' (SubProp $s 'Items[1].Text').value 'Changed node'
+
+        # Adapters (Test\Adapters\TestListView.json): the list view's items as
+        # virtual elements. The no-packages inspectors don't read adapters yet.
+        if ($null -eq $v.Memory) {
+            $lv = Inspect $v.Arch (Child $form 'TListView' $null)
+            Check 'no adapter errors' @($lv.adapterErrors).Where({ $_ }).Count 0
+            $c = Request $v.Arch $lv @{ op = 'children' }
+            Check 'element names' (($c.children | ForEach-Object name) -join ',') 'item0,item1'
+            Check 'element flag' $c.children[1].element $true
+            $e = Request $v.Arch $lv @{ op = 'get'; address = ''; path = '/frmTest//lvItems/item1' }
+            Check 'element by path' $e.control.address $c.children[1].address
+            Check 'element class' $e.control.className 'TListItem'
+            Check 'element text' $e.control.text 'Changed item'
+            Check 'element host' $e.control.element.host $lv.control.address
+            Check 'element parent' $e.control.parents[0].name 'lvItems'
+            Check 'element text path' (@($e.control.paths | Where-Object kind -eq 'text')[0].path) "/frmTest//TListItem[@Caption='Changed item']"
+            $s = Request $v.Arch $e @{ op = 'set'; property = 'Caption'; value = 'Element item' }
+            Check 'set element property' $s.control.text 'Element item'
+            # Picked at its center: the adapter's hitTest finds it
+            $pt = @([int](($e.control.screenRect.left + $e.control.screenRect.right) / 2),
+                [int](($e.control.screenRect.top + $e.control.screenRect.bottom) / 2))
+            $out = & "$Root\bin\$($v.Arch)\DelphiSpyInject.exe" --hwnd $lv.window.hwnd --x $pt[0] --y $pt[1]
+            $p = ($out -join '') | ConvertFrom-Json
+            Check 'picked element' $p.control.name 'item1'
+            Check 'picked element resolved from' $p.resolvedFrom 'frmTest.lvItems'
+            # A click at its center selects it
+            $i = Request $v.Arch $e @{ op = 'input'; click = 'left' }
+            Check 'element click' $i.ok $true
+            $lv = Request $v.Arch $lv @{ op = 'get' }
+            Check 'clicked item selected' (SubProp $lv 'Items[1].Selected').value 'True'
+        }
 
         # A graphic control: requests go to its parent's window
         $r = Inspect $v.Arch (Child $form 'TPanel' 'LabelHost')

@@ -23,6 +23,10 @@ set "SERVER=-DDELPHISPY_SERVER -U..\Server;..\Inspector;..\Common"
 echo === Tool\DelphiSpyManifest.rc
 "%BDS22%\bin\brcc32.exe" -fo"%ROOT%Tool\DelphiSpyManifest.res" "%ROOT%Tool\DelphiSpyManifest.rc" >nul || goto :fail
 
+echo === Adapters
+if not exist "%BIN%\Adapters" mkdir "%BIN%\Adapters"
+copy /y "%ROOT%Adapters\*.json" "%BIN%\Adapters\" >nul || goto :fail
+
 call :dcc "%BDS22%" dcc32 Tool\DelphiSpy.dpr                   "%BIN%"     tool-x86     ""       || goto :fail
 call :dcc "%BDS22%" dcc32 Remote\DelphiSpyRemote.dpr           "%BIN%"     remote-x86   ""       || goto :fail
 call :dcc "%BDS22%" dcc32 Cli\DelphiSpyCli.dpr                 "%BIN%"     cli-x86      ""       || goto :fail

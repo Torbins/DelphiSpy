@@ -1,0 +1,16 @@
+{
+  "description": "For Test\\run-tests.ps1: the items of list views as virtual elements, to test adapters without third-party controls.",
+  "adapters": [
+    {
+      "class": "TCustomListView",
+      "elements": {
+        "items": "Items",
+        "name": "'item' + Str(Index)",
+        "class": "'TListItem'",
+        "text": "Caption",
+        "bounds": "DisplayRect('drLabel')"
+      },
+      "hitTest": "GetItemAt(Point.X, Point.Y)"
+    }
+  ]
+}

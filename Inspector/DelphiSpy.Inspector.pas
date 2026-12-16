@@ -38,6 +38,13 @@ unit DelphiSpy.Inspector;
   DelphiSpy uses them for targets it connects to over the network (DelphiSpy.Server),
   whose windows it can't drag the finder onto.
 
+  Adapters (DelphiSpy.Adapters) extend the tree: they give controls without
+  a Parent their parent, add controls to the children of others, and add
+  virtual elements, the parts of a control that it paints itself (the
+  buttons of a DevExpress toolbar). Elements are picked, listed, selected by
+  paths and clicked like controls; their reports show, and "set" edits, the
+  properties of the element's object.
+
   DelphiSpy.Report builds what doesn't depend on the VCL; DelphiSpy.VclProperties
   registers what DelphiSpy.Properties and DelphiSpy.Members need to know about VCL
   classes. }
@@ -61,7 +68,8 @@ uses
   System.JSON, System.Generics.Collections,
   Vcl.Controls, Vcl.Forms,
   DelphiSpy.Protocol, DelphiSpy.Properties, DelphiSpy.Members, DelphiSpy.Target, DelphiSpy.MemoryManager,
-  DelphiSpy.Report, DelphiSpy.VclProperties, DelphiSpy.ControlPath, DelphiSpy.IdleWait, DelphiSpy.Input;
+  DelphiSpy.Report, DelphiSpy.VclProperties, DelphiSpy.ControlPath, DelphiSpy.IdleWait, DelphiSpy.Input,
+  DelphiSpy.Adapters;
 
 type
   TControlAccess = class(TControl);
@@ -95,11 +103,67 @@ begin
     Result[I] := Screen.CustomForms[I];
 end;
 
-// GetParentForm(Ctrl, True)
-function TopParentForm(Ctrl: TControl): TCustomForm;
+const
+  // Guards walks of the tree against cycles that adapters could make
+  MaxDepth = 100;
+
+// The parent of Obj in the tree that reports show: a control's Parent, else
+// the parent that an adapter gives it (DevExpress docks its bars into a dock
+// control's window, without a Parent); an element's control
+function NodeParent(Obj: TObject): TControl;
+var
+  P: TObject;
 begin
-  while Ctrl.Parent <> nil do
-    Ctrl := Ctrl.Parent;
+  Result := nil;
+  if Obj = nil then
+    Exit;
+  if IsElement(Obj) then
+    P := TVirtualElement(Obj).Host
+  else if not IsKindOf(Obj, TControl) then
+    Exit
+  else
+  begin
+    Result := TControl(Obj).Parent;
+    if Result <> nil then
+      Exit;
+    P := AdapterParent(Obj);
+  end;
+  if (P <> nil) and (P <> Obj) and IsKindOf(P, TControl) then
+    Result := TControl(P);
+end;
+
+// Obj's children in the tree: a control's controls, the parentless controls
+// that an adapter adds, then its virtual elements (DelphiSpy.Adapters)
+function NodeChildren(Obj: TObject): TArray<TObject>;
+var
+  I: Integer;
+  Extra: TObject;
+  E: TVirtualElement;
+begin
+  Result := nil;
+  if (Obj = nil) or IsElement(Obj) or not IsKindOf(Obj, TControl) then
+    Exit;
+  if IsKindOf(Obj, TWinControl) then
+    for I := 0 to TWinControl(Obj).ControlCount - 1 do
+      Result := Result + [TObject(TWinControl(Obj).Controls[I])];
+  for Extra in AdapterControls(Obj) do
+    if IsKindOf(Extra, TControl) and (TControl(Extra).Parent = nil) then
+      Result := Result + [Extra];
+  for E in ElementsOf(Obj) do
+    Result := Result + [TObject(E)];
+end;
+
+// GetParentForm(Ctrl, True), through the parents that adapters give
+function TopParentForm(Ctrl: TControl): TCustomForm;
+var
+  Depth: Integer;
+begin
+  Depth := 0;
+  while (NodeParent(Ctrl) <> nil) and (Depth < MaxDepth) do
+  begin
+    Ctrl := NodeParent(Ctrl);
+    Inc(Depth);
+  end;
   if IsKindOf(Ctrl, TCustomForm) then
     Result := TCustomForm(Ctrl)
   else
@@ -120,24 +184,13 @@ begin
     end;
   Result.Children :=
     function(Obj: TObject): TArray<TObject>
-    var
-      I: Integer;
     begin
-      Result := nil;
-      if IsKindOf(Obj, TWinControl) then
-      begin
-        SetLength(Result, TWinControl(Obj).ControlCount);
-        for I := 0 to High(Result) do
-          Result[I] := TWinControl(Obj).Controls[I];
-      end;
+      Result := NodeChildren(Obj);
     end;
   Result.Parent :=
     function(Obj: TObject): TObject
     begin
-      if IsKindOf(Obj, TControl) then
-        Result := TControl(Obj).Parent
-      else
-        Result := nil;
+      Result := NodeParent(Obj);
     end;
 end;
 
@@ -151,55 +204,88 @@ begin
     Result := '<' + C.ClassName + '>';
 end;
 
-// Visual nesting: Form.Panel.Frame.Panel.Control
-function ParentPath(C: TControl): string;
+function NodeDisplayName(Node: TObject): string;
 begin
-  Result := DisplayName(C);
-  while C.Parent <> nil do
+  if IsElement(Node) then
   begin
-    C := C.Parent;
+    Result := TVirtualElement(Node).ElementName;
+    if Result = '' then
+      Result := '<' + TVirtualElement(Node).ElementClass + '>';
+  end
+  else
+    Result := DisplayName(TComponent(Node));
+end;
+
+// Visual nesting: Form.Panel.Frame.Panel.Control
+function ParentPath(Node: TObject): string;
+var
+  C: TControl;
+  Depth: Integer;
+begin
+  Result := NodeDisplayName(Node);
+  C := NodeParent(Node);
+  Depth := 0;
+  while (C <> nil) and (Depth < MaxDepth) do
+  begin
     Result := DisplayName(C) + '.' + Result;
+    C := NodeParent(C);
+    Inc(Depth);
   end;
 end;
 
-function ChildCount(C: TControl): Integer;
+function ChildCount(Node: TObject): Integer;
 begin
-  if IsKindOf(C, TWinControl) then
-    Result := TWinControl(C).ControlCount
-  else
-    Result := 0;
+  Result := Length(NodeChildren(Node));
 end;
 
 // Direct children, for DelphiSpy to browse the parent tree; their addresses
 // work in requests
-function ChildrenJson(C: TControl): TJSONArray;
+function ChildrenJson(Node: TObject): TJSONArray;
 var
-  Child: TControl;
+  Child: TObject;
+  Ctrl: TControl;
+  E: TVirtualElement;
   Item: TJSONObject;
-  I: Integer;
 begin
   Result := TJSONArray.Create;
-  for I := 0 to ChildCount(C) - 1 do
+  for Child in NodeChildren(Node) do
   begin
-    Child := TWinControl(C).Controls[I];
     Item := TJSONObject.Create;
-    AddStr(Item, 'name', Child.Name);
-    AddStr(Item, 'className', Child.ClassName);
-    AddStr(Item, 'address', AddressText(Child));
-    AddBool(Item, 'visible', Child.Visible);
-    AddBool(Item, 'enabled', Child.Enabled);
-    AddInt(Item, 'childCount', ChildCount(Child));
+    if IsElement(Child) then
+    begin
+      E := TVirtualElement(Child);
+      AddStr(Item, 'name', E.ElementName);
+      AddStr(Item, 'className', E.ElementClass);
+      AddStr(Item, 'address', AddressText(E));
+      AddBool(Item, 'visible', E.Visible);
+      AddBool(Item, 'enabled', E.Enabled);
+      AddInt(Item, 'childCount', 0);
+      AddBool(Item, 'element', True);
+    end
+    else
+    begin
+      Ctrl := TControl(Child);
+      AddStr(Item, 'name', Ctrl.Name);
+      AddStr(Item, 'className', Ctrl.ClassName);
+      AddStr(Item, 'address', AddressText(Ctrl));
+      AddBool(Item, 'visible', Ctrl.Visible);
+      AddBool(Item, 'enabled', Ctrl.Enabled);
+      AddInt(Item, 'childCount', ChildCount(Ctrl));
+    end;
     Result.AddElement(Item);
   end;
 end;
 
-function ParentsJson(C: TControl): TJSONArray;
+function ParentsJson(Node: TObject): TJSONArray;
 var
   Item: TJSONObject;
+  C: TControl;
+  Depth: Integer;
 begin
   Result := TJSONArray.Create;
-  C := C.Parent;
-  while C <> nil do
+  C := NodeParent(Node);
+  Depth := 0;
+  while (C <> nil) and (Depth < MaxDepth) do
   begin
     Item := TJSONObject.Create;
     AddStr(Item, 'name', C.Name);
@@ -208,11 +294,12 @@ begin
     AddStr(Item, 'address', AddressText(C));
     AddBool(Item, 'visible', C.Visible);
     AddBool(Item, 'enabled', C.Enabled);
-    if TWinControl(C).HandleAllocated then
+    if IsKindOf(C, TWinControl) and TWinControl(C).HandleAllocated then
       AddInt(Item, 'hwnd', TWinControl(C).Handle);
     Item.AddPair('children', ChildrenJson(C));
     Result.AddElement(Item);
-    C := C.Parent;
+    C := NodeParent(C);
+    Inc(Depth);
   end;
 end;
 
@@ -286,6 +373,116 @@ begin
   AddProperties(Result, Ctrl);
 end;
 
+// An element's bounds on the screen, in physical coordinates; its control's
+// if it has none
+function ElementScreenRect(E: TVirtualElement; const Mapping: TDpiMapping): TRect;
+var
+  Host: TControl;
+  R: TRect;
+begin
+  Host := TControl(E.Host);
+  if not E.HasBounds then
+    Exit(PhysicalScreenRect(Host, Mapping));
+  R.TopLeft := Host.ClientToScreen(E.Bounds.TopLeft);
+  R.BottomRight := Host.ClientToScreen(E.Bounds.BottomRight);
+  Result.TopLeft := Mapping.ToPhysical(R.TopLeft);
+  Result.BottomRight := Mapping.ToPhysical(R.BottomRight);
+end;
+
+// The report of a virtual element (DelphiSpy.Adapters): its own values, and
+// the properties of its object (a toolbar button's TdxBarButton)
+function ElementJson(E: TVirtualElement; const Mapping: TDpiMapping): TJSONObject;
+var
+  Host: TControl;
+  Src: TObject;
+  Form: TCustomForm;
+  FormObj, Bounds, Info: TJSONObject;
+begin
+  Host := TControl(E.Host);
+  Src := E.Source;
+  Result := TJSONObject.Create;
+  AddStr(Result, 'name', E.ElementName);
+  AddStr(Result, 'className', E.ElementClass);
+  if Src <> nil then
+  begin
+    AddStr(Result, 'unitName', Src.UnitName);
+    AddStr(Result, 'module', ModulePath(ModuleOf(Src.ClassType)));
+  end;
+  AddStr(Result, 'address', AddressText(E));
+  if (Src <> nil) and IsKindOf(Src, TComponent) then
+    AddStr(Result, 'path', ComponentPath(TComponent(Src)));
+  AddStr(Result, 'parentPath', ParentPath(E));
+  Result.AddPair('paths', ControlPathsJson(VclTree, E));
+  AddStr(Result, 'text', Shorten(E.Text));
+  AddStr(Result, 'hint', Shorten(E.Hint));
+  AddBool(Result, 'visible', E.Visible);
+  AddBool(Result, 'enabled', E.Enabled);
+  AddBool(Result, 'isWinControl', False);
+
+  Info := TJSONObject.Create;
+  AddStr(Info, 'adapter', ExtractFileName(E.Adapter.FileName));
+  AddStr(Info, 'adapterClass', E.Adapter.ClassName);
+  AddStr(Info, 'host', AddressText(Host));
+  AddInt(Info, 'index', E.Index);
+  if Src <> nil then
+  begin
+    AddStr(Info, 'objectClass', Src.ClassName);
+    AddStr(Info, 'objectAddress', AddressText(Src));
+  end;
+  Result.AddPair('element', Info);
+
+  Bounds := TJSONObject.Create;
+  AddInt(Bounds, 'left', E.Bounds.Left);
+  AddInt(Bounds, 'top', E.Bounds.Top);
+  AddInt(Bounds, 'width', E.Bounds.Width);
+  AddInt(Bounds, 'height', E.Bounds.Height);
+  Result.AddPair('bounds', Bounds);
+  Result.AddPair('screenRect', RectJson(ElementScreenRect(E, Mapping)));
+
+  Form := TopParentForm(Host);
+  if Form <> nil then
+  begin
+    FormObj := ComponentJson(Form);
+    AddStr(FormObj, 'caption', Form.Caption);
+    AddStr(FormObj, 'module', ClassModuleName(Form.ClassType));
+    Result.AddPair('form', FormObj);
+  end;
+
+  if (Src <> nil) and IsKindOf(Src, TComponent) then
+    Result.AddPair('owners', OwnersJson(TComponent(Src)))
+  else
+    Result.AddPair('owners', TJSONArray.Create);
+  Result.AddPair('parents', ParentsJson(E));
+  Result.AddPair('children', TJSONArray.Create);
+  if Src <> nil then
+  begin
+    Result.AddPair('classHierarchy', ClassHierarchyJson(Src.ClassType));
+    AddProperties(Result, Src);
+  end
+  else
+  begin
+    Result.AddPair('classHierarchy', TJSONArray.Create);
+    Result.AddPair('properties', TJSONArray.Create);
+    Result.AddPair('events', TJSONArray.Create);
+  end;
+end;
+
+// Errors of the adapter files and their expressions, for whoever writes them
+procedure AddAdapterErrors(Report: TJSONObject);
+var
+  Errors: TArray<string>;
+  List: TJSONArray;
+  S: string;
+begin
+  Errors := TakeAdapterErrors;
+  if Errors = nil then
+    Exit;
+  List := TJSONArray.Create;
+  for S in Errors do
+    List.Add(S);
+  Report.AddPair('adapterErrors', List);
+end;
+
 // Ctrl may be nil (the forms reply)
 function ProcessJson(Ctrl: TControl): TJSONObject;
 begin
@@ -304,7 +501,8 @@ end;
 
 // Wnd is reported as "window": a window on the thread that owns Ctrl, for
 // DelphiSpy to send requests to
-function NewReport(Ctrl: TControl; Wnd: HWND): TJSONObject;
+// Node is a control or a virtual element
+function NewReport(Node: TObject; Wnd: HWND): TJSONObject;
 var
   Mapping: TDpiMapping;
 begin
@@ -313,9 +511,13 @@ begin
   try
     AddBool(Result, 'ok', True);
     AddStr(Result, 'inspector', InspectorText);
-    Result.AddPair('process', ProcessJson(Ctrl));
+    Result.AddPair('process', ProcessJson(nil));
     Result.AddPair('window', WindowJson(Wnd));
-    Result.AddPair('control', ControlJson(Ctrl, Mapping));
+    if IsElement(Node) then
+      Result.AddPair('control', ElementJson(TVirtualElement(Node), Mapping))
+    else
+      Result.AddPair('control', ControlJson(TControl(Node), Mapping));
+    AddAdapterErrors(Result);
   except
     Result.Free;
     raise;
@@ -328,8 +530,11 @@ var
   LogicalPt: TPoint;
   Found: TWinControl;
   Ctrl, Child: TControl;
+  Node: TObject;
+  Element: TVirtualElement;
   Report: TJSONObject;
 begin
+  RefreshAdapters;
   Mapping.Init(GetAncestor(Wnd, GA_ROOT));
   LogicalPt := Mapping.ToLogical(ScreenPt);
 
@@ -347,9 +552,18 @@ begin
   if Child <> nil then
     Ctrl := Child;
 
-  Report := NewReport(Ctrl, Wnd);
+  // The part of the control that an adapter knows (a toolbar button)
+  Node := Ctrl;
+  if HasElements(Ctrl) then
+  begin
+    Element := ElementAt(Ctrl, Ctrl.ScreenToClient(LogicalPt));
+    if Element <> nil then
+      Node := Element;
+  end;
+
+  Report := NewReport(Node, Wnd);
   try
-    if Ctrl <> Found then
+    if Node <> Found then
       AddStr(Report, 'resolvedFrom', ComponentPath(Found));
     Result := Report.ToJSON;
   finally
@@ -362,18 +576,19 @@ end;
 // Finds the control at Address among the live controls, so that an address
 // from an old report is never dereferenced. Searches the window tree of Root
 // (the control of the window the request was sent to) first, then every form.
-function FindLiveControl(Address: Pointer; Root: TControl): TControl;
+// Also the virtual elements and the controls that adapters add, read again.
+function FindLiveControl(Address: Pointer; Root: TControl): TObject;
 
-  function Search(Root: TControl): TControl;
+  function Search(Node: TObject; Depth: Integer): TObject;
   var
-    I: Integer;
+    Child: TObject;
   begin
-    if Pointer(Root) = Address then
-      Exit(Root);
-    if IsKindOf(Root, TWinControl) then
-      for I := 0 to TWinControl(Root).ControlCount - 1 do
+    if Pointer(Node) = Address then
+      Exit(Node);
+    if Depth < MaxDepth then
+      for Child in NodeChildren(Node) do
       begin
-        Result := Search(TWinControl(Root).Controls[I]);
+        Result := Search(Child, Depth + 1);
         if Result <> nil then
           Exit;
       end;
@@ -382,18 +597,23 @@ function FindLiveControl(Address: Pointer; Root: TControl): TControl;
 
 var
   Form: TWinControl;
+  Depth: Integer;
 begin
   if Root <> nil then
   begin
-    while Root.Parent <> nil do
-      Root := Root.Parent;
-    Result := Search(Root);
+    Depth := 0;
+    while (NodeParent(Root) <> nil) and (Depth < MaxDepth) do
+    begin
+      Root := NodeParent(Root);
+      Inc(Depth);
+    end;
+    Result := Search(Root, 0);
     if Result <> nil then
       Exit;
   end;
   for Form in TargetForms do
   begin
-    Result := Search(Form);
+    Result := Search(Form, 0);
     if Result <> nil then
       Exit;
   end;
@@ -407,17 +627,23 @@ function InputTarget(Ctrl: TControl): TInputTarget;
 var
   C: TControl;
   Mapping: TDpiMapping;
+  Depth: Integer;
 begin
   Result := Default(TInputTarget);
   Result.Ctrl := Ctrl;
   Result.Enabled := True;
   Result.Visible := True;
   C := Ctrl;
-  while C <> nil do
+  Depth := 0;
+  while (C <> nil) and (Depth < MaxDepth) do
   begin
     Result.Enabled := Result.Enabled and C.Enabled;
-    Result.Visible := Result.Visible and C.Visible;
-    C := C.Parent;
+    // Some controls show their windows themselves (DevExpress' bars), with
+    // Visible False
+    Result.Visible := Result.Visible and (C.Visible or (IsKindOf(C, TWinControl) and
+      TWinControl(C).HandleAllocated and IsWindowVisible(TWinControl(C).Handle)));
+    C := NodeParent(C);
+    Inc(Depth);
   end;
   // A graphic control gets the mouse through its parent's window
   C := Ctrl;
@@ -454,6 +680,23 @@ begin
       end;
     end;
   Result.App := Application;
+end;
+
+// An element gets the mouse at its center, through its control's window
+function ElementInputTarget(E: TVirtualElement): TInputTarget;
+var
+  Mapping: TDpiMapping;
+begin
+  Result := InputTarget(TControl(E.Host));
+  Result.Ctrl := E;
+  Result.Enabled := Result.Enabled and E.Enabled;
+  Result.Visible := Result.Visible and E.Visible;
+  Result.Focus := nil;
+  if Result.MouseWnd <> 0 then
+  begin
+    Mapping.Init(GetAncestor(Result.MouseWnd, GA_ROOT));
+    Result.Center := ElementScreenRect(E, Mapping).CenterPoint;
+  end;
 end;
 
 function ControlWindow(Ctrl: TControl; Fallback: HWND): HWND;
@@ -520,10 +763,11 @@ var
   Op: string;
   Address: UInt64;
   Root: TWinControl;
-  Ctrl: TControl;
-  Found: TObject;
+  Found, Props: TObject;
+  Element: TVirtualElement;
   PathMatches: Integer;
 begin
+  RefreshAdapters;
   Root := WindowControl(Wnd);
 
   Value := TJSONObject.ParseJSONValue(RequestJson);
@@ -544,35 +788,49 @@ begin
       Exit(ErrorReport(Format('Unknown request op "%s"; use "get", "set", "value", "children", "input", ' +
         '"idle", "forms" or "pick".', [Op])));
     // With "path", "address" is optional: the control the path starts at
-    Ctrl := nil;
+    Found := nil;
     if TryStrToUInt64(Request.GetValue<string>('address', ''), Address) then
     begin
-      Ctrl := FindLiveControl(Pointer(NativeUInt(Address)), Root);
-      if Ctrl = nil then
+      Found := FindLiveControl(Pointer(NativeUInt(Address)), Root);
+      if Found = nil then
         Exit(ErrorReport('The control no longer exists (it may have been destroyed). Pick it again.'));
     end
     else if Request.GetValue<string>('path', '') = '' then
       Exit(ErrorReport('The request needs "address", the control.address of a report, or "path".'));
-    Found := Ctrl;
     if not ResolveRequestPath(VclTree, Request, Found, PathMatches, Result) then
       Exit;
-    Ctrl := TControl(Found);
+
+    // A virtual element shows, and edits, the properties of its object
+    Element := nil;
+    Props := Found;
+    if IsElement(Found) then
+    begin
+      Element := TVirtualElement(Found);
+      Props := Element.Source;
+    end;
 
     if SameText(Op, 'input') then
-      Exit(InputReply(InputTarget(Ctrl), Request));
+      if Element <> nil then
+        Exit(InputReply(ElementInputTarget(Element), Request))
+      else
+        Exit(InputReply(InputTarget(TControl(Found)), Request));
+
+    if (Props = nil) and (SameText(Op, 'value') or SameText(Op, 'set')) then
+      Exit(ErrorReport(Format('The element %s has no object whose properties could be read.',
+        [Element.ElementClass])));
 
     if SameText(Op, 'value') then
-      Exit(ValueReply(Ctrl, Request));
+      Exit(ValueReply(Props, Request));
 
     if SameText(Op, 'children') then
     begin
       Report := TJSONObject.Create;
       try
         AddBool(Report, 'ok', True);
-        AddStr(Report, 'address', AddressText(Ctrl));
+        AddStr(Report, 'address', AddressText(Found));
         if PathMatches > 0 then
           AddInt(Report, 'pathMatches', PathMatches);
-        Report.AddPair('children', ChildrenJson(Ctrl));
+        Report.AddPair('children', ChildrenJson(Found));
         Result := Report.ToJSON;
       finally
         Report.Free;
@@ -582,12 +840,15 @@ begin
 
     if SameText(Op, 'set') then
     begin
-      Result := SetMember(Ctrl, Request, Changed);
+      Result := SetMember(Props, Request, Changed);
       if Result <> '' then
         Exit;
     end;
 
-    Report := NewReport(Ctrl, ControlWindow(Ctrl, Wnd));
+    if Element <> nil then
+      Report := NewReport(Element, ControlWindow(TControl(Element.Host), Wnd))
+    else
+      Report := NewReport(Found, ControlWindow(TControl(Found), Wnd));
     try
       if PathMatches > 0 then
         AddInt(Report, 'pathMatches', PathMatches);

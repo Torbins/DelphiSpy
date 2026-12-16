@@ -1,0 +1,32 @@
+{
+  "description": "DevExpress ExpressBars: bars docked into dock controls, and the items of bars and menus as virtual elements. See Inspector\\DelphiSpy.Adapters.pas.",
+  "adapters": [
+    {
+      "class": "TdxDockControl",
+      "controls": {
+        "items": "Bars",
+        "where": "Control <> nil and RealDockControl = Host",
+        "select": "Control"
+      }
+    },
+    {
+      "class": "TdxBarControl",
+      "parent": "Bar.RealDockControl"
+    },
+    {
+      "class": "TCustomdxBarControl",
+      "elements": {
+        "items": "ItemLinks",
+        "where": "Control <> nil",
+        "object": "Item",
+        "name": "Item.Name",
+        "class": "Item.ClassName",
+        "text": "Item.Caption",
+        "hint": "Item.Hint",
+        "enabled": "Item.Enabled",
+        "bounds": "ItemRect"
+      },
+      "hitTest": "ItemAtPos(Point).ItemLink"
+    }
+  ]
+}

@@ -75,7 +75,10 @@ type
 
 // The control's published properties, the extra properties its class doesn't
 // publish and its public record properties (all public ones with
-// AllPublicOfControl), sorted by name
+// AllPublicOfControl), sorted by name. An object that isn't a control, which
+// the framework registers no extra properties for (the object of an
+// adapter's element, DelphiSpy.Adapters), shows all its public properties,
+// as unfolded objects do.
 function ControlMembers(Ctrl: TObject): TArray<TMember>;
 // The published and public properties of Obj, sorted by name, then the
 // items of a collection, of a list view or of a tree view
@@ -787,12 +790,14 @@ end;
 
 function ControlMembers(Ctrl: TObject): TArray<TMember>;
 var
+  Extras: TArray<TExtraProp>;
   Extra: TExtraProp;
   M: TMember;
 begin
   Result := nil;
   AddPublished(Result, Ctrl);
-  for Extra in ExtraPropsOf(Ctrl) do
+  Extras := ExtraPropsOf(Ctrl);
+  for Extra in Extras do
   begin
     M := Default(TMember);
     M.Name := Extra.Name;
@@ -803,7 +808,7 @@ begin
     M.Extra := Extra;
     Result := Result + [M];
   end;
-  AddPublic(Result, Ctrl, AllPublicOfControl, True);
+  AddPublic(Result, Ctrl, AllPublicOfControl or (Extras = nil), True);
   SortByName(Result);
 end;
 

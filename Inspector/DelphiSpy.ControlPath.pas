@@ -34,6 +34,10 @@ unit DelphiSpy.ControlPath;
   written as the report shows it; references to components compare by the
   component's name. Texts are quoted with ' or " (the quote doubled inside).
 
+  The virtual elements of adapters (DelphiSpy.Adapters) are part of the tree:
+  a step tests their name and class, predicates the properties of their
+  object.
+
   The matches are in tree order: the forms' order, then depth first. }
 
 interface
@@ -72,7 +76,7 @@ implementation
 
 uses
   System.Classes, System.TypInfo, System.Generics.Collections, DelphiSpy.Target, DelphiSpy.Members,
-  DelphiSpy.Report;
+  DelphiSpy.Report, DelphiSpy.Adapters;
 
 { Wildcards }
 
@@ -581,6 +585,24 @@ end;
 
 { Properties }
 
+// The class name that steps test: an adapter's element has the class it names
+function ClassNameOf(Obj: TObject): string;
+begin
+  if IsElement(Obj) then
+    Result := TVirtualElement(Obj).ElementClass
+  else
+    Result := Obj.ClassName;
+end;
+
+// The object whose properties predicates read: an element's object
+function PropObjectOf(Obj: TObject): TObject;
+begin
+  if IsElement(Obj) then
+    Result := TVirtualElement(Obj).Source
+  else
+    Result := Obj;
+end;
+
 // The value of Obj's property Prop as reports show it; False if it has none
 // or it can't be read
 function PropText(Obj: TObject; const Prop: string; out Value: string): Boolean;
@@ -589,6 +611,9 @@ var
   Ref: TObject;
 begin
   Result := True;
+  Obj := PropObjectOf(Obj);
+  if Obj = nil then
+    Exit(False);
   try
     if (Pos('.', Prop) = 0) and (Pos('[', Prop) = 0) then
     begin
@@ -640,7 +665,9 @@ end;
 
 function NameOf(Obj: TObject): string;
 begin
-  if IsKindOf(Obj, TComponent) then
+  if IsElement(Obj) then
+    Result := TVirtualElement(Obj).ElementName
+  else if IsKindOf(Obj, TComponent) then
     Result := TComponent(Obj).Name
   else
     Result := '';
@@ -652,6 +679,8 @@ var
   Info: PPropInfo;
 begin
   Result := '';
+  if IsElement(Obj) then
+    Exit;
   Info := GetPropInfo(Obj, 'StyleName');
   if (Info <> nil) and (Info.PropType^.Kind in [tkString, tkLString, tkUString, tkWString]) then
   try
@@ -762,7 +791,7 @@ var
 begin
   if Test = '*' then
     Exit(True);
-  if MatchesWild(Test, NameOfNode(Node)) or MatchesWild(Test, Node.ClassName) then
+  if MatchesWild(Test, NameOfNode(Node)) or MatchesWild(Test, ClassNameOf(Node)) then
     Exit(True);
   if not FStyleNames.TryGetValue(Node, StyleName) then
   begin
@@ -1087,7 +1116,7 @@ end;
 
 function TPathMaker.ClassStep(Node: TObject): string;
 begin
-  Result := Step(Node, Node.ClassName);
+  Result := Step(Node, ClassNameOf(Node));
 end;
 
 function TPathMaker.FormStep: string;
@@ -1208,11 +1237,13 @@ var
 begin
   // Published properties first: an edit's Text rather than its Caption
   Ordered := nil;
+  if PropObjectOf(FCtrl) = nil then
+    Exit(False);
   for Prop in Props do
-    if GetPropInfo(FCtrl, Prop) <> nil then
+    if GetPropInfo(PropObjectOf(FCtrl), Prop) <> nil then
       Ordered := Ordered + [Prop];
   for Prop in Props do
-    if GetPropInfo(FCtrl, Prop) = nil then
+    if GetPropInfo(PropObjectOf(FCtrl), Prop) = nil then
       Ordered := Ordered + [Prop];
   for Prop in Ordered do
   begin
@@ -1222,7 +1253,7 @@ begin
     if SameText(Prop, 'Tag') or SameText(Prop, 'HelpContext') then
       if Value = '0' then
         Continue;
-    Pred := Format('%s[@%s=%s]', [FCtrl.ClassName, Prop, Quoted(Value)]);
+    Pred := Format('%s[@%s=%s]', [ClassNameOf(FCtrl), Prop, Quoted(Value)]);
     if Length(FChain) = 1 then
     begin
       if Add(Kind, '/' + Pred) then

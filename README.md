@@ -309,6 +309,34 @@ A step matches a control whose `Name`, FireMonkey `StyleName` or class name is t
 
 `--request <file>` reads the request from a UTF-8 file instead. A `set` reply adds `"changed": {"property", "oldValue", "newValue"}`. Each property in a report has `name`, `path`, `kind` (`class` and `record` for object and record properties), `scope` (`field` for record fields, `item` for collection items) and `editable`. Object and record properties that unfold have their members in `properties`. `control.types` lists the names of the editable enumeration, set, color and cursor types, also those of members.
 
+### Adapters: controls of third-party libraries
+
+Some libraries paint parts of a control themselves, so they aren't controls (the buttons of a DevExpress toolbar are `TdxBarButton` items that a `TdxBarControl` paints), or show controls that have no `Parent` (DevExpress docks its bars into a dock control's window). Adapters tell DelphiSpy about them without code for that library in DelphiSpy: rules in `bin\Adapters\*.json` (copied from `Adapters` by `build.cmd`), whose expressions are evaluated through RTTI in the target (`Inspector\DelphiSpy.Adapters.pas`, `Inspector\DelphiSpy.Expr.pas`). The files are read again when they change; mistakes are reported in `adapterErrors` of the next report.
+
+```json
+{
+  "adapters": [
+    { "class": "TdxDockControl",
+      "controls": { "items": "Bars", "where": "Control <> nil and RealDockControl = Host", "select": "Control" } },
+    { "class": "TdxBarControl", "parent": "Bar.RealDockControl" },
+    { "class": "TCustomdxBarControl",
+      "elements": { "items": "ItemLinks", "where": "Control <> nil", "object": "Item",
+                    "name": "Item.Name", "text": "Item.Caption", "bounds": "ItemRect" },
+      "hitTest": "ItemAtPos(Point).ItemLink" }
+  ]
+}
+```
+
+An adapter applies to the class named `class` and its descendants:
+
+- `controls` adds controls to its children: `items` is a list (a `TCollection`, an object with `Count` and a default indexed property, or an array), `where` keeps an item, `select` takes the control from it.
+- `parent` gives a control without a `Parent` its parent in the tree.
+- `elements` adds **virtual elements**: parts that the control paints. `object` is the object whose properties the element shows and edits (the `TdxBarButton`); `name`, `class`, `text`, `hint`, `enabled`, `visible` default to the object's; `bounds` is a `TRect` in the control's client coordinates. `hitTest` finds the item at `Point` when picking; without it, the bounds decide.
+
+Expressions read published and public properties, indexed properties (`ItemLinks[0]`), record fields (`ItemRect.Left`), and call public methods (`ItemAtPos(Point)`), with `=`, `<>`, `<`, `>`, `and`, `or`, `not`, `+`, `-`, `*`, `nil`, `true`, `false`, texts in quotes, and the functions `Point`, `Rect`, `Assigned`, `If`, `IsKindOf`, `Count` and `Str`. `Self` is the control (in `items`, `parent`, `hitTest`) or the item; `Host` is the control and `Index` the item's index.
+
+Elements are picked, listed in `children` (with `"element": true`), selected by paths (`/Form1//dxBarButton2`, `//TdxBarButton[@Caption='Save']`), read and edited (`--get Down`, `--set ButtonStyle=bsChecked`), and clicked at their center (`--click`) like controls. Their reports have `control.element` (the adapter, the host control's address, the object's class). So far adapters work with the inspectors for targets with runtime packages and with `DelphiSpy.Server`; `Adapters\DevExpress.Bars.json` covers ExpressBars.
+
 ## Tests
 
 `Test\run-tests.ps1` starts the test targets: 10.4/11/12/13 × x86/x64 with packages, and without packages (plain, with `ShareMem` and with `SimpleShareMem`). It inspects their controls through the CLI, edits some of their properties, checks the JSON, and checks that each target still closes normally. Targets that link `DelphiSpy.Server` (11 and 12 x86 without packages, 11 and 13 x64 with packages, 10.4 x64 without packages) are inspected the same way through `DelphiSpyRemote.exe`, over the loopback address, with a password. So is the FireMonkey target, `Test\FmxTestTarget.dpr`, in the same variants (11 and 12 x86, 10.4 and 13 x64 with packages, 11 and 12 x64, 10.4 and 13 x86 without, 11 x86 with `ShareMem`, 11 and 13 x64 with `SimpleShareMem`, and with `DelphiSpy.FmxServer` 11 and 13 x86 without packages, 10.4 and 12 x64 with them). Its controls are found by name through `children`, and picked at the center of the `screenRect` that `get` reports. `-Only <pattern>` runs the variants whose folder in `Test\bin` matches (`-Only fmx-*`):
