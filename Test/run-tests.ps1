@@ -443,7 +443,7 @@ foreach ($v in $variants) {
             Check 'element text' $e.control.text 'Changed item'
             Check 'element host' $e.control.element.host $lv.control.address
             Check 'element parent' $e.control.parents[0].name 'lvItems'
-            Check 'element text path' (@($e.control.paths | Where-Object kind -eq 'text')[0].path) "/frmTest//TListItem[@Caption='Changed item']"
+            Check 'element text path' (@($e.control.paths | Where-Object kind -eq 'text')[0].path) "/frmTest//TListItem[@Text='Changed item']"
             $s = Request $v.Arch $e @{ op = 'set'; property = 'Caption'; value = 'Element item' }
             Check 'set element property' $s.control.text 'Element item'
             # Picked at its center: the adapter's hitTest finds it
@@ -458,6 +458,47 @@ foreach ($v in $variants) {
             Check 'element click' $i.ok $true
             $lv = Request $v.Arch $lv @{ op = 'get' }
             Check 'clicked item selected' (SubProp $lv 'Items[1].Selected').value 'True'
+
+            # Nested elements (Test\Adapters\TestStringGrid.json): a string grid's
+            # rows, and their cells
+            $sg = Request $v.Arch $lv @{ op = 'get'; address = ''; path = '/frmTest//sgCells' }
+            Check 'grid rows' (($sg.control.children | ForEach-Object name) -join ',') 'Row0,Row1,Row2'
+            Check 'grid row childCount' $sg.control.children[1].childCount 3
+            $cell = Request $v.Arch $sg @{ op = 'get'; address = ''; path = '/frmTest//sgCells/Row1/City' }
+            Check 'cell text' $cell.control.text 'Rome'
+            Check 'cell class' $cell.control.className 'TStringGridCell'
+            Check 'cell parent' $cell.control.parents[0].name 'Row1'
+            Check 'cell parent is an element' $cell.control.parents[0].element $true
+            Check 'cell grandparent' $cell.control.parents[1].name 'sgCells'
+            Check 'cell Row property' (Prop $cell 'Row').value '1'
+            Check 'cell Column property' (Prop $cell 'Column').scope 'element'
+            Check 'cell element path' (@($cell.control.paths | Where-Object kind -eq 'element')[0].path) "/frmTest//TStringGridCell[@Row='1' and @Column='City']"
+            $byProps = Request $v.Arch $sg @{ op = 'get'; address = ''; path = "//TStringGridCell[@Row='2' and @Column='Code']" }
+            Check 'cell by properties' $byProps.control.text 'C3'
+            $val = Request $v.Arch $cell @{ op = 'value'; property = 'Column' }
+            Check 'cell value op' $val.value 'City'
+            $ev = Request $v.Arch $sg @{ op = 'eval'; expression = "Cells[1, 2] + '/' + Str(Sum(Range(4), Self))" }
+            Check 'eval op' $ev.value 'Rome/6'
+            $ev = Request $v.Arch $cell @{ op = 'eval'; expression = "Str(Parent) + ':' + Str(Self)" }
+            Check 'eval on an element' $ev.value '2:1'
+            # Picked at its center: rows by hitTest, cells by bounds
+            $pt = @([int](($cell.control.screenRect.left + $cell.control.screenRect.right) / 2),
+                [int](($cell.control.screenRect.top + $cell.control.screenRect.bottom) / 2))
+            $out = & "$Root\bin\$($v.Arch)\DelphiSpyInject.exe" --hwnd $sg.control.hwnd --x $pt[0] --y $pt[1]
+            $p = ($out -join '') | ConvertFrom-Json
+            Check 'picked cell' $p.control.name 'City'
+            Check 'picked cell row' $p.control.parents[0].name 'Row1'
+            # Clicked, then typed into: the in-place editor gets the rest of the text
+            $code = Request $v.Arch $sg @{ op = 'get'; address = ''; path = '/frmTest//sgCells/Row2/Code' }
+            $i = Request $v.Arch $code @{ op = 'input'; click = 'left' }
+            Check 'cell click' $i.ok $true
+            $ev = Request $v.Arch $sg @{ op = 'eval'; expression = "Str(Col) + ',' + Str(Row)" }
+            Check 'clicked cell is current' $ev.value '2,3'
+            [void](Request $v.Arch $code @{ op = 'input'; text = 'Z' })
+            [void](Request $v.Arch $code @{ op = 'input'; text = '9' })
+            [void](Request $v.Arch $code @{ op = 'input'; keys = 'Enter' })
+            $code = Request $v.Arch $sg @{ op = 'get'; address = ''; path = '/frmTest//sgCells/Row2/Code' }
+            Check 'typed into cell' $code.control.text 'Z9'
         }
 
         # A graphic control: requests go to its parent's window

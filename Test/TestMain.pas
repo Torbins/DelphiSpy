@@ -4,7 +4,7 @@ interface
 
 uses
   Winapi.Windows, System.SysUtils, System.Classes, System.Actions, Vcl.Controls, Vcl.Forms,
-  Vcl.StdCtrls, Vcl.ExtCtrls, Vcl.ComCtrls, Vcl.ActnList, TestFrame;
+  Vcl.StdCtrls, Vcl.ExtCtrls, Vcl.ComCtrls, Vcl.ActnList, Vcl.Grids, TestFrame;
 
 type
   TfrmTest = class(TForm)
@@ -25,6 +25,7 @@ type
     pnlImageHost: TPanel;
     imgIcon: TImage;
     hkSave: THotKey;
+    sgCells: TStringGrid;
     procedure FormCreate(Sender: TObject);
     procedure btnOkClick(Sender: TObject);
     procedure actSaveExecute(Sender: TObject);
@@ -71,6 +72,11 @@ begin
   tvItems.Items.Add(nil, 'Other');
   // Reading Picture.Bitmap would turn it into a bitmap
   imgIcon.Picture.Assign(Application.Icon);
+  // Cells for the grid adapter of the tests (Test\Adapters\TestStringGrid.json)
+  sgCells.Rows[0].CommaText := 'Name,City,Code';
+  sgCells.Rows[1].CommaText := 'Ann,Oslo,A1';
+  sgCells.Rows[2].CommaText := 'Bob,Rome,B2';
+  sgCells.Rows[3].CommaText := 'Cid,Lima,C3';
 end;
 
 procedure TfrmTest.btnOkClick(Sender: TObject);

@@ -75,7 +75,7 @@ function ResolveRequestPath(const Tree: TPathTree; Request: TJSONObject; var Ctr
 implementation
 
 uses
-  System.Classes, System.TypInfo, System.Generics.Collections, DelphiSpy.Target, DelphiSpy.Members,
+  System.Classes, System.TypInfo, System.Generics.Collections, System.StrUtils, DelphiSpy.Target, DelphiSpy.Members,
   DelphiSpy.Report, DelphiSpy.Adapters;
 
 { Wildcards }
@@ -611,6 +611,9 @@ var
   Ref: TObject;
 begin
   Result := True;
+  // An element's own values (Text, its adapter's "properties") first
+  if IsElement(Obj) and TVirtualElement(Obj).TryGetProp(Prop, Value) then
+    Exit;
   Obj := PropObjectOf(Obj);
   if Obj = nil then
     Exit(False);
@@ -1027,6 +1030,7 @@ type
     procedure AddByNames;
     procedure AddByClasses;
     function AddByProperty(const Kind: string; const Props: array of string): Boolean;
+    procedure AddByElementProperties;
   public
     constructor Create(const Tree: TPathTree; Ctrl: TObject; Paths: TJSONArray);
     destructor Destroy; override;
@@ -1230,6 +1234,17 @@ end;
 // /frmMain//TButton[@Caption='OK'], by the first of Props that tells FCtrl
 // apart, under the form or a named parent
 function TPathMaker.AddByProperty(const Kind: string; const Props: array of string): Boolean;
+
+  // Published, or an element's own value
+  function HasProp(const Prop: string): Boolean;
+  var
+    Value: string;
+  begin
+    if IsElement(FCtrl) and TVirtualElement(FCtrl).TryGetProp(Prop, Value) then
+      Exit(True);
+    Result := (PropObjectOf(FCtrl) <> nil) and (GetPropInfo(PropObjectOf(FCtrl), Prop) <> nil);
+  end;
+
 var
   Prop, Value, Pred: string;
   Ordered: TArray<string>;
@@ -1237,13 +1252,11 @@ var
 begin
   // Published properties first: an edit's Text rather than its Caption
   Ordered := nil;
-  if PropObjectOf(FCtrl) = nil then
-    Exit(False);
   for Prop in Props do
-    if GetPropInfo(PropObjectOf(FCtrl), Prop) <> nil then
+    if HasProp(Prop) then
       Ordered := Ordered + [Prop];
   for Prop in Props do
-    if GetPropInfo(PropObjectOf(FCtrl), Prop) = nil then
+    if not HasProp(Prop) then
       Ordered := Ordered + [Prop];
   for Prop in Ordered do
   begin
@@ -1269,12 +1282,50 @@ begin
   Result := False;
 end;
 
+// //TcxGridCell[@Row='3' and @Column='Company']: by all the values of an
+// adapter's element (a cell's row and column), under the form or a named
+// parent
+procedure TPathMaker.AddByElementProperties;
+var
+  E: TVirtualElement;
+  P: TPair<string, string>;
+  Pred: string;
+  Index: Integer;
+begin
+  if not IsElement(FCtrl) then
+    Exit;
+  E := TVirtualElement(FCtrl);
+  Pred := '';
+  for P in E.Props do
+  begin
+    // The rule's "identity", if it names some: values that change (Focused)
+    // make poor paths
+    if (Length(E.Rule.Identity) > 0) and (IndexText(P.Key, E.Rule.Identity) < 0) then
+      Continue;
+    if (P.Value = '') or (Length(P.Value) > 100) or (P.Value.IndexOfAny([#13, #10]) >= 0) or
+      not Usable(P.Key) then
+      Continue;
+    if Pred <> '' then
+      Pred := Pred + ' and ';
+    Pred := Pred + Format('@%s=%s', [P.Key, Quoted(P.Value)]);
+  end;
+  if Pred = '' then
+    Exit;
+  Pred := Format('%s[%s]', [ClassNameOf(FCtrl), Pred]);
+  if Add('element', FormStep + '//' + Pred) then
+    Exit;
+  for Index in NamedAnchors do
+    if Add('element', FormStep + '//' + FEngine.NameOfNode(FChain[Index]) + '//' + Pred) then
+      Exit;
+end;
+
 procedure TPathMaker.Make;
 begin
   AddByName;
   AddByNames;
   AddByClasses;
-  AddByProperty('text', ['Caption', 'Text']);
+  AddByElementProperties;
+  AddByProperty('text', ['Text', 'Caption']);
   AddByProperty('property', ['Action', 'Hint', 'HelpKeyword', 'Tag', 'HelpContext', 'StyleLookup']);
 end;
 

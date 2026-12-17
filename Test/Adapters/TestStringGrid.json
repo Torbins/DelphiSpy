@@ -1,0 +1,43 @@
+{
+  "description": "For Test\\run-tests.ps1: the visible rows of string grids and their cells, as nested elements, to test grid adapters without third-party controls. The first row holds the column titles.",
+  "adapters": [
+    {
+      "class": "TStringGrid",
+      "vars": {
+        "Fixed": "FixedRows"
+      },
+      "elements": [
+        {
+          "items": "Range(TopRow, TopRow + VisibleRowCount)",
+          "let": {
+            "DataRow": "Self - Fixed"
+          },
+          "key": "Self",
+          "name": "'Row' + Str(DataRow)",
+          "class": "'TStringGridRow'",
+          "text": "''",
+          "bounds": "Rect(0, Host.CellRect(0, Self).Top, Host.ClientWidth, Host.CellRect(0, Self).Bottom)",
+          "hitTest": "MouseCoord(Point.X, Point.Y).Y - TopRow",
+          "properties": {
+            "Row": "DataRow",
+            "Current": "Self = Host.Row"
+          },
+          "identity": ["Row"],
+          "elements": {
+            "items": "Range(Host.LeftCol, Host.LeftCol + Host.VisibleColCount)",
+            "key": "Self",
+            "name": "Host.Cells[Self, 0]",
+            "class": "'TStringGridCell'",
+            "text": "Host.Cells[Self, Parent]",
+            "bounds": "Host.CellRect(Self, Parent)",
+            "properties": {
+              "Row": "Parent - Fixed",
+              "Column": "Host.Cells[Self, 0]"
+            },
+            "identity": ["Row", "Column"]
+          }
+        }
+      ]
+    }
+  ]
+}

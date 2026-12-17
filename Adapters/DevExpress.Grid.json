@@ -1,0 +1,58 @@
+{
+  "description": "DevExpress ExpressQuantumGrid: the column headers, data rows and cells of table views (TcxGridTableView, TcxGridDBTableView...), on the grid's site. Rows are named Row<n> by their index in the view; cells by their column's Name, with the properties Row, Column (the caption) and Value. Cells of columns scrolled out of view are listed too, without bounds. See Inspector\\DelphiSpy.Adapters.pas.",
+  "adapters": [
+    {
+      "class": "TcxGridSite",
+      "elements": [
+        {
+          "items": "If(IsKindOf(ViewInfo, 'TcxGridTableViewInfo'), ViewInfo.HeaderViewInfo, nil)",
+          "key": "Column.Index",
+          "object": "Column",
+          "name": "Column.Name",
+          "class": "'TcxGridColumnHeader'",
+          "text": "Text",
+          "visible": "Bounds.Left < Host.ClientWidth",
+          "bounds": "Bounds",
+          "properties": {
+            "Column": "Column.Caption"
+          },
+          "identity": ["Column"]
+        },
+        {
+          "items": "ViewInfo.RecordsViewInfo",
+          "where": "IsKindOf(Self, 'TcxGridDataRowViewInfo')",
+          "key": "GridRecord.Index",
+          "object": "GridRecord",
+          "name": "'Row' + Str(GridRecord.Index)",
+          "class": "'TcxGridRow'",
+          "text": "''",
+          "bounds": "Bounds",
+          "properties": {
+            "Row": "GridRecord.Index",
+            "RecordIndex": "GridRecord.RecordIndex",
+            "Focused": "Focused",
+            "Selected": "Selected"
+          },
+          "identity": ["Row"],
+          "elements": {
+            "items": "Map(Range(CellViewInfoCount), Parent.CellViewInfos[Self])",
+            "key": "Item.Index",
+            "object": "Item",
+            "name": "Item.Name",
+            "class": "'TcxGridCell'",
+            "text": "Parent.GridRecord.DisplayTexts[Item.Index]",
+            "visible": "Bounds.Width > 0",
+            "bounds": "If(Bounds.Width > 0, Bounds, nil)",
+            "properties": {
+              "Row": "Parent.GridRecord.Index",
+              "Column": "Item.Caption",
+              "Value": "Parent.GridRecord.Values[Item.Index]",
+              "Focused": "Focused"
+            },
+            "identity": ["Row", "Column"]
+          }
+        }
+      ]
+    }
+  ]
+}

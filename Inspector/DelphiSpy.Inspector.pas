@@ -27,6 +27,9 @@ unit DelphiSpy.Inspector;
   an error reply for a path that selects nothing has "notFound":true. Reports
   list paths that select their control in control.paths.
 
+  Op "eval" replies with "value", the value of "expression" (DelphiSpy.Expr)
+  evaluated on the control or element, for writing adapters.
+
   Op "idle" replies once the target is idle (DelphiSpy.IdleWait), within
   "timeout" ms.
   Op "input" posts a click, text or keys to the control (DelphiSpy.Input),
@@ -69,7 +72,7 @@ uses
   Vcl.Controls, Vcl.Forms,
   DelphiSpy.Protocol, DelphiSpy.Properties, DelphiSpy.Members, DelphiSpy.Target, DelphiSpy.MemoryManager,
   DelphiSpy.Report, DelphiSpy.VclProperties, DelphiSpy.ControlPath, DelphiSpy.IdleWait, DelphiSpy.Input,
-  DelphiSpy.Adapters;
+  DelphiSpy.Adapters, DelphiSpy.Expr, System.Rtti;
 
 type
   TControlAccess = class(TControl);
@@ -109,8 +112,9 @@ const
 
 // The parent of Obj in the tree that reports show: a control's Parent, else
 // the parent that an adapter gives it (DevExpress docks its bars into a dock
-// control's window, without a Parent); an element's control
-function NodeParent(Obj: TObject): TControl;
+// control's window, without a Parent); an element's owner: its control, or
+// the element it is nested in (a cell's row)
+function NodeParent(Obj: TObject): TObject;
 var
   P: TObject;
 begin
@@ -118,18 +122,27 @@ begin
   if Obj = nil then
     Exit;
   if IsElement(Obj) then
-    P := TVirtualElement(Obj).Host
-  else if not IsKindOf(Obj, TControl) then
-    Exit
-  else
-  begin
-    Result := TControl(Obj).Parent;
-    if Result <> nil then
-      Exit;
-    P := AdapterParent(Obj);
-  end;
+    Exit(TVirtualElement(Obj).Owner);
+  if not IsKindOf(Obj, TControl) then
+    Exit;
+  Result := TControl(Obj).Parent;
+  if Result <> nil then
+    Exit;
+  P := AdapterParent(Obj);
   if (P <> nil) and (P <> Obj) and IsKindOf(P, TControl) then
-    Result := TControl(P);
+    Result := P;
+end;
+
+// A control's parent control (controls' parents are controls)
+function ParentControl(Ctrl: TControl): TControl;
+var
+  P: TObject;
+begin
+  P := NodeParent(Ctrl);
+  if (P <> nil) and IsKindOf(P, TControl) then
+    Result := TControl(P)
+  else
+    Result := nil;
 end;
 
 // Obj's children in the tree: a control's controls, the parentless controls
@@ -141,7 +154,16 @@ var
   E: TVirtualElement;
 begin
   Result := nil;
-  if (Obj = nil) or IsElement(Obj) or not IsKindOf(Obj, TControl) then
+  if Obj = nil then
+    Exit;
+  // The elements of an element: a row's cells
+  if IsElement(Obj) then
+  begin
+    for E in ElementsOf(Obj) do
+      Result := Result + [TObject(E)];
+    Exit;
+  end;
+  if not IsKindOf(Obj, TControl) then
     Exit;
   if IsKindOf(Obj, TWinControl) then
     for I := 0 to TWinControl(Obj).ControlCount - 1 do
@@ -154,18 +176,18 @@ begin
 end;
 
 // GetParentForm(Ctrl, True), through the parents that adapters give
-function TopParentForm(Ctrl: TControl): TCustomForm;
+function TopParentForm(Node: TObject): TCustomForm;
 var
   Depth: Integer;
 begin
   Depth := 0;
-  while (NodeParent(Ctrl) <> nil) and (Depth < MaxDepth) do
+  while (NodeParent(Node) <> nil) and (Depth < MaxDepth) do
   begin
-    Ctrl := NodeParent(Ctrl);
+    Node := NodeParent(Node);
     Inc(Depth);
   end;
-  if IsKindOf(Ctrl, TCustomForm) then
-    Result := TCustomForm(Ctrl)
+  if IsKindOf(Node, TCustomForm) then
+    Result := TCustomForm(Node)
   else
     Result := nil;
 end;
@@ -219,7 +241,7 @@ end;
 // Visual nesting: Form.Panel.Frame.Panel.Control
 function ParentPath(Node: TObject): string;
 var
-  C: TControl;
+  C: TObject;
   Depth: Integer;
 begin
   Result := NodeDisplayName(Node);
@@ -227,7 +249,7 @@ begin
   Depth := 0;
   while (C <> nil) and (Depth < MaxDepth) do
   begin
-    Result := DisplayName(C) + '.' + Result;
+    Result := NodeDisplayName(C) + '.' + Result;
     C := NodeParent(C);
     Inc(Depth);
   end;
@@ -259,7 +281,9 @@ begin
       AddStr(Item, 'address', AddressText(E));
       AddBool(Item, 'visible', E.Visible);
       AddBool(Item, 'enabled', E.Enabled);
-      AddInt(Item, 'childCount', 0);
+      if E.Text <> '' then
+        AddStr(Item, 'text', Shorten(E.Text));
+      AddInt(Item, 'childCount', ChildCount(E));
       AddBool(Item, 'element', True);
     end
     else
@@ -279,26 +303,44 @@ end;
 function ParentsJson(Node: TObject): TJSONArray;
 var
   Item: TJSONObject;
+  P: TObject;
   C: TControl;
+  E: TVirtualElement;
   Depth: Integer;
 begin
   Result := TJSONArray.Create;
-  C := NodeParent(Node);
+  P := NodeParent(Node);
   Depth := 0;
-  while (C <> nil) and (Depth < MaxDepth) do
+  while (P <> nil) and (Depth < MaxDepth) do
   begin
     Item := TJSONObject.Create;
-    AddStr(Item, 'name', C.Name);
-    AddStr(Item, 'className', C.ClassName);
-    AddStr(Item, 'kind', ComponentKind(C));
-    AddStr(Item, 'address', AddressText(C));
-    AddBool(Item, 'visible', C.Visible);
-    AddBool(Item, 'enabled', C.Enabled);
-    if IsKindOf(C, TWinControl) and TWinControl(C).HandleAllocated then
-      AddInt(Item, 'hwnd', TWinControl(C).Handle);
-    Item.AddPair('children', ChildrenJson(C));
+    if IsElement(P) then
+    begin
+      // A row, for a cell
+      E := TVirtualElement(P);
+      AddStr(Item, 'name', E.ElementName);
+      AddStr(Item, 'className', E.ElementClass);
+      AddStr(Item, 'kind', 'element');
+      AddStr(Item, 'address', AddressText(E));
+      AddBool(Item, 'visible', E.Visible);
+      AddBool(Item, 'enabled', E.Enabled);
+      AddBool(Item, 'element', True);
+    end
+    else
+    begin
+      C := TControl(P);
+      AddStr(Item, 'name', C.Name);
+      AddStr(Item, 'className', C.ClassName);
+      AddStr(Item, 'kind', ComponentKind(C));
+      AddStr(Item, 'address', AddressText(C));
+      AddBool(Item, 'visible', C.Visible);
+      AddBool(Item, 'enabled', C.Enabled);
+      if IsKindOf(C, TWinControl) and TWinControl(C).HandleAllocated then
+        AddInt(Item, 'hwnd', TWinControl(C).Handle);
+    end;
+    Item.AddPair('children', ChildrenJson(P));
     Result.AddElement(Item);
-    C := NodeParent(C);
+    P := NodeParent(P);
     Inc(Depth);
   end;
 end;
@@ -389,8 +431,52 @@ begin
   Result.BottomRight := Mapping.ToPhysical(R.BottomRight);
 end;
 
+// An element's values (Text and the adapter's "properties") as properties,
+// before those of its object
+procedure AddElementProperties(Report: TJSONObject; E: TVirtualElement);
+var
+  Old, List: TJSONArray;
+  Pair: TJSONPair;
+  P: TPair<string, string>;
+
+  procedure Add(const Name, Value: string);
+  var
+    Item: TJSONObject;
+  begin
+    Item := TJSONObject.Create;
+    AddStr(Item, 'name', Name);
+    AddStr(Item, 'path', Name);
+    AddStr(Item, 'type', 'string');
+    AddStr(Item, 'kind', 'string');
+    AddStr(Item, 'value', Shorten(Value));
+    AddStr(Item, 'scope', 'element');
+    AddBool(Item, 'editable', False);
+    List.AddElement(Item);
+  end;
+
+begin
+  List := TJSONArray.Create;
+  Add('Text', E.Text);
+  for P in E.Props do
+    Add(P.Key, P.Value);
+  Pair := Report.RemovePair('properties');
+  if Pair <> nil then
+  try
+    if Pair.JsonValue is TJSONArray then
+    begin
+      Old := TJSONArray(Pair.JsonValue);
+      while Old.Count > 0 do
+        List.AddElement(Old.Remove(0));
+    end;
+  finally
+    Pair.Free;
+  end;
+  Report.AddPair('properties', List);
+end;
+
 // The report of a virtual element (DelphiSpy.Adapters): its own values, and
-// the properties of its object (a toolbar button's TdxBarButton)
+// the properties of its object (a toolbar button's TdxBarButton, a grid
+// cell's column)
 function ElementJson(E: TVirtualElement; const Mapping: TDpiMapping): TJSONObject;
 var
   Host: TControl;
@@ -422,7 +508,9 @@ begin
   Info := TJSONObject.Create;
   AddStr(Info, 'adapter', ExtractFileName(E.Adapter.FileName));
   AddStr(Info, 'adapterClass', E.Adapter.ClassName);
+  AddStr(Info, 'rule', E.Rule.Path);
   AddStr(Info, 'host', AddressText(Host));
+  AddStr(Info, 'owner', AddressText(E.Owner));
   AddInt(Info, 'index', E.Index);
   if Src <> nil then
   begin
@@ -453,7 +541,7 @@ begin
   else
     Result.AddPair('owners', TJSONArray.Create);
   Result.AddPair('parents', ParentsJson(E));
-  Result.AddPair('children', TJSONArray.Create);
+  Result.AddPair('children', ChildrenJson(E));
   if Src <> nil then
   begin
     Result.AddPair('classHierarchy', ClassHierarchyJson(Src.ClassType));
@@ -465,6 +553,7 @@ begin
     Result.AddPair('properties', TJSONArray.Create);
     Result.AddPair('events', TJSONArray.Create);
   end;
+  AddElementProperties(Result, E);
 end;
 
 // Errors of the adapter files and their expressions, for whoever writes them
@@ -602,9 +691,9 @@ begin
   if Root <> nil then
   begin
     Depth := 0;
-    while (NodeParent(Root) <> nil) and (Depth < MaxDepth) do
+    while (ParentControl(Root) <> nil) and (Depth < MaxDepth) do
     begin
-      Root := NodeParent(Root);
+      Root := ParentControl(Root);
       Inc(Depth);
     end;
     Result := Search(Root, 0);
@@ -642,7 +731,7 @@ begin
     // Visible False
     Result.Visible := Result.Visible and (C.Visible or (IsKindOf(C, TWinControl) and
       TWinControl(C).HandleAllocated and IsWindowVisible(TWinControl(C).Handle)));
-    C := NodeParent(C);
+    C := ParentControl(C);
     Inc(Depth);
   end;
   // A graphic control gets the mouse through its parent's window
@@ -659,19 +748,34 @@ begin
     procedure
     begin
       if IsKindOf(Ctrl, TWinControl) and TWinControl(Ctrl).CanFocus then
+      begin
+        // Focusing the control would close the in-place editor that has the
+        // focus inside it
+        if TWinControl(Ctrl).HandleAllocated and ((GetFocus = TWinControl(Ctrl).Handle) or
+          IsChild(TWinControl(Ctrl).Handle, GetFocus)) then
+          Exit;
         TWinControl(Ctrl).SetFocus;
+      end;
     end;
   Result.KeyWindow :=
     function: HWND
     var
       Target: TControl;
+      Focused: HWND;
     begin
       Target := Ctrl;
       // Keys for a form go to its active control
       if IsKindOf(Target, TCustomForm) and (TCustomForm(Target).ActiveControl <> nil) then
         Target := TCustomForm(Target).ActiveControl;
       if IsKindOf(Target, TWinControl) and TWinControl(Target).HandleAllocated then
-        Result := TWinControl(Target).Handle
+      begin
+        Result := TWinControl(Target).Handle;
+        // A window inside the control that has the focus: a grid's in-place
+        // editor
+        Focused := GetFocus;
+        if (Focused <> 0) and IsChild(Result, Focused) then
+          Result := Focused;
+      end
       else
       begin
         Result := GetFocus;
@@ -686,11 +790,18 @@ end;
 function ElementInputTarget(E: TVirtualElement): TInputTarget;
 var
   Mapping: TDpiMapping;
+  Owner: TObject;
 begin
   Result := InputTarget(TControl(E.Host));
   Result.Ctrl := E;
-  Result.Enabled := Result.Enabled and E.Enabled;
-  Result.Visible := Result.Visible and E.Visible;
+  // The element, and those it is nested in
+  Owner := E;
+  while IsElement(Owner) do
+  begin
+    Result.Enabled := Result.Enabled and TVirtualElement(Owner).Enabled;
+    Result.Visible := Result.Visible and TVirtualElement(Owner).Visible;
+    Owner := TVirtualElement(Owner).Owner;
+  end;
   Result.Focus := nil;
   if Result.MouseWnd <> 0 then
   begin
@@ -756,6 +867,82 @@ begin
     Result := BuildReport(Wnd, Pt);
 end;
 
+// Op "eval": the value of "expression" (DelphiSpy.Expr), for writing
+// adapters. Self is the control, or an element's item; for an element,
+// Object is its object, Parent its owner's item, and Host its control.
+function EvalReply(Node: TObject; Request: TJSONObject): string;
+var
+  Text: string;
+  Scope: TExprScope;
+  E: TVirtualElement;
+  V: TValue;
+  Reply: TJSONObject;
+begin
+  Text := Request.GetValue<string>('expression', '');
+  if IsElement(Node) then
+  begin
+    E := TVirtualElement(Node);
+    Scope := TExprScope.Create(E.Item);
+    Scope.SetVar('Object', E.Source);
+    Scope.SetVar('Host', E.Host);
+    if IsElement(E.Owner) then
+      Scope.SetVar('Parent', TVirtualElement(E.Owner).Item)
+    else
+      Scope.SetVar('Parent', E.Host);
+  end
+  else
+  begin
+    Scope := TExprScope.Create(Node);
+    Scope.SetVar('Host', Node);
+  end;
+  try
+    try
+      V := CompileExpr(Text).Eval(Scope);
+    except
+      Exit(ErrorReport(Format('Cannot evaluate %s: %s', [Text, ExceptionMessage])));
+    end;
+    Reply := TJSONObject.Create;
+    try
+      AddBool(Reply, 'ok', True);
+      AddStr(Reply, 'address', AddressText(Node));
+      AddStr(Reply, 'expression', Text);
+      AddStr(Reply, 'value', ValueToText(V));
+      if V.IsEmpty then
+        AddStr(Reply, 'type', 'nil')
+      else if V.Kind = tkClass then
+        AddStr(Reply, 'type', V.AsObject.ClassName)
+      else
+        AddStr(Reply, 'type', GetTypeName(V.TypeInfo));
+      Result := Reply.ToJSON;
+    finally
+      Reply.Free;
+    end;
+  finally
+    Scope.Free;
+  end;
+end;
+
+// Op "value" for an element's own values; '' if "property" isn't one
+function ElementValueReply(E: TVirtualElement; Request: TJSONObject): string;
+var
+  Name, Text: string;
+  Reply: TJSONObject;
+begin
+  Name := Request.GetValue<string>('property', '');
+  if not E.TryGetProp(Name, Text) then
+    Exit('');
+  Reply := TJSONObject.Create;
+  try
+    AddBool(Reply, 'ok', True);
+    AddStr(Reply, 'address', AddressText(E));
+    AddStr(Reply, 'property', Name);
+    AddStr(Reply, 'value', Text);
+    Result := Reply.ToJSON;
+  finally
+    Reply.Free;
+  end;
+end;
+
 function HandleRequest(Wnd: HWND; const RequestJson: string): string;
 var
   Value: TJSONValue;
@@ -784,9 +971,9 @@ begin
     if SameText(Op, 'idle') then
       Exit(IdleReply(Request, Application));
     if not SameText(Op, 'get') and not SameText(Op, 'set') and not SameText(Op, 'children') and
-      not SameText(Op, 'value') and not SameText(Op, 'input') then
+      not SameText(Op, 'value') and not SameText(Op, 'input') and not SameText(Op, 'eval') then
       Exit(ErrorReport(Format('Unknown request op "%s"; use "get", "set", "value", "children", "input", ' +
-        '"idle", "forms" or "pick".', [Op])));
+        '"eval", "idle", "forms" or "pick".', [Op])));
     // With "path", "address" is optional: the control the path starts at
     Found := nil;
     if TryStrToUInt64(Request.GetValue<string>('address', ''), Address) then
@@ -814,6 +1001,17 @@ begin
         Exit(InputReply(ElementInputTarget(Element), Request))
       else
         Exit(InputReply(InputTarget(TControl(Found)), Request));
+
+    if SameText(Op, 'eval') then
+      Exit(EvalReply(Found, Request));
+
+    // An element's own values: Text, and its adapter's "properties"
+    if (Element <> nil) and SameText(Op, 'value') then
+    begin
+      Result := ElementValueReply(Element, Request);
+      if Result <> '' then
+        Exit;
+    end;
 
     if (Props = nil) and (SameText(Op, 'value') or SameText(Op, 'set')) then
       Exit(ErrorReport(Format('The element %s has no object whose properties could be read.',

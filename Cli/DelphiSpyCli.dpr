@@ -33,6 +33,12 @@ program DelphiSpyCli;
     --get <property>          prints the value of a property (Caption,
                               Font.Size, Panels[0].Text) as plain text, whole,
                               not as JSON; errors go to stderr
+    --eval <expression>       prints the value of an expression on the
+                              target, as adapters evaluate them (see
+                              Inspector\DelphiSpy.Expr.pas), like --get:
+                              "ViewInfo.RecordsViewInfo.Count"; Self is the
+                              target (an element's item, with Object, Parent
+                              and Host)
     --set <property>=<value>  sets a property
     --list                    the forms that match, in "forms"
     --children                the target's direct children
@@ -122,6 +128,7 @@ const
     ''#13#10 +
     'Action (without one, the report of the target is printed):'#13#10 +
     '  --get <property>          print the value of a property as plain text, not JSON'#13#10 +
+    '  --eval <expression>       print the value of an expression (as adapters write them)'#13#10 +
     '  --set <property>=<value>  set a property: Caption, Font.Size, Panels[0].Text'#13#10 +
     '  --list                    the forms that match'#13#10 +
     '  --children                the direct children of the target'#13#10 +
@@ -217,8 +224,8 @@ end;
 // The options this client knows, to catch typos
 procedure CheckArgs;
 const
-  WithValue: array[0..14] of string = ('process', 'pid', 'caption', 'class', 'at', 'get', 'set',
-    'request', 'address', 'timeout', 'filter', 'select', 'wait-idle', 'type', 'keys');
+  WithValue: array[0..15] of string = ('process', 'pid', 'caption', 'class', 'at', 'get', 'set',
+    'request', 'address', 'timeout', 'filter', 'select', 'wait-idle', 'type', 'keys', 'eval');
   Flags: array[0..8] of string = ('list', 'children', 'pretty', 'help', 'click', 'right-click', 'double-click',
     'no-wait', 'force');
 var
@@ -837,7 +844,7 @@ var
   Forms: TArray<TFoundForm>;
   Found: TFoundForm;
   Target: TTarget;
-  Error, Text, Line, Prop, Address: string;
+  Error, Text, Line, Prop, Expression, Address: string;
   List: TJSONArray;
   Reply, Request: TJSONObject;
   Actions, Eq: Integer;
@@ -850,9 +857,9 @@ begin
   Actions := Ord(HasFlag('list')) + Ord(FindArg('get', Text)) + Ord(FindArg('set', Text)) +
     Ord(HasFlag('children')) + Ord(FindArg('request', Text)) + Ord(HasFlag('click')) +
     Ord(HasFlag('right-click')) + Ord(HasFlag('double-click')) + Ord(FindArg('type', Text)) +
-    Ord(FindArg('keys', Text));
+    Ord(FindArg('keys', Text)) + Ord(FindArg('eval', Text));
   if Actions > 1 then
-    raise ECliError.Create('Give one action: --get, --set, --list, --children, --click, --right-click, ' +
+    raise ECliError.Create('Give one action: --get, --set, --eval, --list, --children, --click, --right-click, ' +
       '--double-click, --type, --keys or --request.');
   if HasFlag('list') and FindArg('wait-idle', Text) then
     raise ECliError.Create('--list doesn''t take --wait-idle.');
@@ -951,7 +958,7 @@ begin
       if not IsOk(Reply) then
       begin
         NotIdle := Reply.GetValue<Boolean>('timeout', False);
-        if FindArg('get', Line) then
+        if FindArg('get', Line) or FindArg('eval', Line) then
           raise ECliError.Create(Reply.GetValue<string>('error', ''));
         Exit(Print(Text));
       end;
@@ -983,13 +990,22 @@ begin
     Exit;
   end;
 
-  // Op "value" gives the whole value; reports shorten long ones
-  if FindArg('get', Prop) then
+  // Op "value" gives the whole value; reports shorten long ones. Op "eval"
+  // the value of an expression, as adapters evaluate them.
+  if FindArg('get', Prop) or FindArg('eval', Expression) then
   begin
     Request := TJSONObject.Create;
     try
-      Request.AddPair('op', 'value');
-      Request.AddPair('property', Prop);
+      if Expression <> '' then
+      begin
+        Request.AddPair('op', 'eval');
+        Request.AddPair('expression', Expression);
+      end
+      else
+      begin
+        Request.AddPair('op', 'value');
+        Request.AddPair('property', Prop);
+      end;
       Text := SendToTarget(Target, Request);
     finally
       Request.Free;
@@ -1105,7 +1121,7 @@ begin
       Ok := Run;
     except
       on E: Exception do
-        if FindArg('get', Text) then
+        if FindArg('get', Text) or FindArg('eval', Text) then
         begin
           // --get prints plain text: its errors don't go where the value would
           WriteTo(STD_ERROR_HANDLE, 'Error: ' + E.Message);

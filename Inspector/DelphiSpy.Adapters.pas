@@ -5,9 +5,9 @@ unit DelphiSpy.Adapters;
   expressions (DelphiSpy.Expr) are evaluated through RTTI in the target.
   Runs inside the target, like DelphiSpy.Inspector. Knows no framework.
 
-  The files are Adapters\*.json in the inspector's folder or its parent (bin\Adapters
-  for bin\x86\DelphiSpyInspect280.dll), and in the folders that the
-  environment variable DELPHISPY_ADAPTERS lists. They are read again when
+  The files are Adapters\*.json in the inspector's folder or its parent
+  (bin\Adapters for bin\x86\DelphiSpyInspect280.dll), and in the folders that
+  the environment variable DELPHISPY_ADAPTERS lists. They are read again when
   they change. A file holds {"adapters": [...]}; each adapter applies to the
   instances of the class named "class" and of its descendants:
 
@@ -36,23 +36,54 @@ unit DelphiSpy.Adapters;
         "hint": "Item.Hint",               Hint,
         "enabled": "Item.Enabled",         Enabled (else true),
         "visible": "true",                 true,
-        "bounds": "ItemRect"               the rectangle in the control's
-      },                                   client coordinates (TRect)
-      "hitTest": "ItemAtPos(Point).ItemLink"
+        "bounds": "ItemRect",              the rectangle in the control's
+                                           client coordinates (TRect)
+        "hitTest": "ItemAtPos(Point).ItemLink"
+      }
     }
 
-  In "items" and "hitTest", Self and Host are the control; in "where",
-  "select" and the element's expressions, Self is the item, Host the control
-  and Index the item's index. "hitTest" gets Point, the point in the
-  control's client coordinates, and returns the item there (or its object,
-  or its index), or nil; without it, the first visible element whose bounds
-  hold the point is taken. Of the adapters of a class and of its ancestors,
-  the most derived one that has a rule is used for it.
+  "elements" may also be a list of such rules (a grid's column headers and
+  its rows), whose elements follow each other. "vars" next to "elements"
+  are values computed on the control (Self) each time elements are listed,
+  for all the rules, nested ones too (a grid's geometry). A rule can have
+  more:
+
+    "vars": {"Top": "..."}                 values computed once per listing,
+                                           before "items", for the other
+                                           expressions (Self: the owner)
+    "let": {"Left": "..."}                 values computed for each item,
+                                           before "where", for the item's
+                                           other expressions
+    "key": "GridRecord.Index"              what identifies an item, so that its
+                                           element stays the same when the
+                                           items are made anew (default: the
+                                           item object, else its index)
+    "properties": {"Row": "...", ...}      more values of the element, shown
+                                           and read like properties (Text is
+                                           always one), and tested by paths
+    "identity": ["Row", "Column"]          the properties that tell elements
+                                           apart, for the paths that reports
+                                           offer (default: all of them)
+    "elements": {...} or [...]             the elements of each element (the
+                                           cells of a row), in the same
+                                           control's coordinates
+
+  The owner of a rule's elements is the control, or for nested rules the
+  element they belong to. In "vars", "items" and "hitTest", Self and Parent
+  are the owner's item (the control at the top); in the other expressions
+  Self is the item, Parent the owner's item, Index the item's index and
+  Object the element's object. Host is the control everywhere. "hitTest"
+  gets Point, in the control's client coordinates, and returns the item
+  there (or its object, or its index), or nil; without it, the first
+  visible element whose bounds hold the point is taken. Picking goes down to
+  the deepest element at the point. Of the adapters of a class and of its
+  ancestors, the most derived one that has a rule is used for it.
 
   Elements are objects of the inspector (TVirtualElement); an element stays
-  the same instance while its item and control live, so its address works in
-  requests. Elements that are gone are freed at the next RefreshAdapters. Errors of files and expressions are collected for the next
-  report ("adapterErrors"). *)
+  the same instance while its key and owner live, so its address works in
+  requests. Elements that are gone are freed at the next RefreshAdapters.
+  Errors of files and expressions are collected for the next report
+  ("adapterErrors"). *)
 
 interface
 
@@ -62,30 +93,59 @@ uses
 
 type
   TAdapter = class;
+  TElementRule = class;
 
-  // A part of a control that the control paints itself (a toolbar button)
+  TNamedExpr = record
+    Name: string;
+    Expr: IExpr;
+  end;
+
+  // A part of a control that the control paints itself: a toolbar button, a
+  // grid's row or cell
   TVirtualElement = class
   private
-    FKey: Pointer;
+    FKey: string;
   public
+    // The control whose client coordinates Bounds are in
     Host: TObject;
-    Adapter: TAdapter;
-    // Position among the host's elements
+    // The control, or the element this one is nested in
+    Owner: TObject;
+    Rule: TElementRule;
+    // Position among the owner's elements
     Index: Integer;
+    // The item of the rule's list
+    Item: TValue;
     // The object whose properties reports show; may be nil
     Source: TObject;
     ElementName, ElementClass, Text, Hint: string;
     Enabled, Visible, HasBounds: Boolean;
     // In the host's client coordinates
     Bounds: TRect;
+    // The values of the rule's "properties"
+    Props: TArray<TPair<string, string>>;
+    function Adapter: TAdapter;
+    // False if the element has no value Name (Text, or one of "properties")
+    function TryGetProp(const Name: string; out Value: string): Boolean;
+  end;
+
+  TElementRule = class
+  public
+    Adapter: TAdapter;
+    // For messages: TcxGridSite.elements[1].elements
+    Path: string;
+    // Position among its sibling rules, part of the keys
+    Index: Integer;
+    Vars, Lets, Props: TArray<TNamedExpr>;
+    // Names of Props that tell elements apart; empty for all
+    Identity: TArray<string>;
+    Items, Where, Key, Obj, Name, Cls, Text, Hint, Enabled, Visible, Bounds, HitTest: IExpr;
+    Children: TObjectList<TElementRule>;
+    constructor Create;
+    destructor Destroy; override;
   end;
 
   TListRule = record
     Items, Where, Select: IExpr;
-  end;
-
-  TElementRule = record
-    Items, Where, Obj, Name, Cls, Text, Hint, Enabled, Visible, Bounds: IExpr;
   end;
 
   TAdapter = class
@@ -93,8 +153,11 @@ type
     FileName, ClassName: string;
     Parent: IExpr;
     Controls: TListRule;
-    Elements: TElementRule;
-    HitTest: IExpr;
+    // Computed on the control for all the element rules
+    Vars: TArray<TNamedExpr>;
+    Elements: TObjectList<TElementRule>;
+    constructor Create;
+    destructor Destroy; override;
   end;
 
 // Reads the adapter files again if they changed. Call it before each report
@@ -108,10 +171,11 @@ function TakeAdapterErrors: TArray<string>;
 function AdapterParent(Ctrl: TObject): TObject;
 // The objects an adapter adds to Ctrl's children
 function AdapterControls(Ctrl: TObject): TArray<TObject>;
-// Ctrl's virtual elements, read again
-function ElementsOf(Ctrl: TObject): TArray<TVirtualElement>;
-function HasElements(Ctrl: TObject): Boolean;
-// The element of Ctrl at a point in its client coordinates, or nil
+// The virtual elements of a control or of an element, read again
+function ElementsOf(Owner: TObject): TArray<TVirtualElement>;
+function HasElements(Owner: TObject): Boolean;
+// The deepest element of a control at a point in its client coordinates, or
+// nil
 function ElementAt(Ctrl: TObject; const ClientPt: TPoint): TVirtualElement;
 function IsElement(Obj: TObject): Boolean;
 
@@ -121,7 +185,7 @@ uses
   System.IOUtils, System.JSON, DelphiSpy.Target, DelphiSpy.RttiAccess;
 
 type
-  THostElements = class
+  TOwnerElements = class
   public
     List: TList<TVirtualElement>;
     constructor Create;
@@ -137,7 +201,8 @@ type
 var
   Adapters: TObjectList<TAdapter>;
   Chains: TDictionary<TClass, TArray<TAdapter>>;
-  Hosts: TObjectDictionary<TObject, THostElements>;
+  // The elements of each control and element that has some
+  Owners: TDictionary<TObject, TOwnerElements>;
   Watcher: THostWatcher;
   Errors: TList<string>;
   // Elements that are gone, freed at the next RefreshAdapters: the request
@@ -147,17 +212,65 @@ var
   Stamp: string;
   Loaded: Boolean;
 
-{ THostElements }
+{ TVirtualElement }
 
-constructor THostElements.Create;
+function TVirtualElement.Adapter: TAdapter;
+begin
+  Result := Rule.Adapter;
+end;
+
+function TVirtualElement.TryGetProp(const Name: string; out Value: string): Boolean;
+var
+  P: TPair<string, string>;
+begin
+  if SameText(Name, 'Text') then
+  begin
+    Value := Text;
+    Exit(True);
+  end;
+  for P in Props do
+    if SameText(P.Key, Name) then
+    begin
+      Value := P.Value;
+      Exit(True);
+    end;
+  Result := False;
+end;
+
+{ TElementRule, TAdapter }
+
+constructor TElementRule.Create;
+begin
+  inherited;
+  Children := TObjectList<TElementRule>.Create;
+end;
+
+destructor TElementRule.Destroy;
+begin
+  Children.Free;
+  inherited;
+end;
+
+constructor TAdapter.Create;
+begin
+  inherited;
+  Elements := TObjectList<TElementRule>.Create;
+end;
+
+destructor TAdapter.Destroy;
+begin
+  Elements.Free;
+  inherited;
+end;
+
+constructor TOwnerElements.Create;
 begin
   inherited;
   List := TList<TVirtualElement>.Create;
 end;
 
-destructor THostElements.Destroy;
+destructor TOwnerElements.Destroy;
 begin
-  Graveyard.AddRange(List);
   List.Free;
   inherited;
 end;
@@ -176,44 +289,69 @@ begin
   Errors.Clear;
 end;
 
-{ Hosts }
+{ Owners }
 
 // Watching works where the inspector shares the target's TComponent
-function CanWatch(Host: TObject): Boolean;
+function CanWatch(Owner: TObject): Boolean;
 begin
-  Result := not OwnRtl and (Host is TComponent);
+  Result := not OwnRtl and not IsElement(Owner) and (Owner is TComponent);
 end;
 
-procedure DropHost(Host: TObject);
+procedure Bury(E: TVirtualElement); forward;
+
+// Forgets Owner's elements, and theirs
+procedure DropOwner(Owner: TObject);
+var
+  Entry: TOwnerElements;
+  E: TVirtualElement;
 begin
-  Hosts.Remove(Host);
+  if not Owners.TryGetValue(Owner, Entry) then
+    Exit;
+  Owners.Remove(Owner);
+  try
+    for E in Entry.List do
+      Bury(E);
+  finally
+    Entry.Free;
+  end;
+end;
+
+procedure Bury(E: TVirtualElement);
+begin
+  Graveyard.Add(E);
+  DropOwner(E);
 end;
 
 procedure THostWatcher.Notification(AComponent: TComponent; Operation: TOperation);
 begin
   inherited;
   if Operation = opRemove then
-    DropHost(AComponent);
+    DropOwner(AComponent);
 end;
 
-procedure DropAllHosts;
+procedure DropAllOwners;
 var
-  Host: TObject;
+  Keys: TArray<TObject>;
+  Owner: TObject;
 begin
-  for Host in Hosts.Keys do
-    if CanWatch(Host) then
-      TComponent(Host).RemoveFreeNotification(Watcher);
-  Hosts.Clear;
+  Keys := Owners.Keys.ToArray;
+  for Owner in Keys do
+    if Owners.ContainsKey(Owner) then
+    begin
+      if CanWatch(Owner) then
+        TComponent(Owner).RemoveFreeNotification(Watcher);
+      DropOwner(Owner);
+    end;
 end;
 
-function HostEntry(Host: TObject): THostElements;
+function OwnerEntry(Owner: TObject): TOwnerElements;
 begin
-  if not Hosts.TryGetValue(Host, Result) then
+  if not Owners.TryGetValue(Owner, Result) then
   begin
-    Result := THostElements.Create;
-    Hosts.Add(Host, Result);
-    if CanWatch(Host) then
-      TComponent(Host).FreeNotification(Watcher);
+    Result := TOwnerElements.Create;
+    Owners.Add(Owner, Result);
+    if CanWatch(Owner) then
+      TComponent(Owner).FreeNotification(Watcher);
   end;
 end;
 
@@ -249,16 +387,9 @@ begin
     end;
 end;
 
-function Compile(Obj: TJSONObject; const Key, Where: string): IExpr;
-var
-  Value: TJSONValue;
+function CompileText(Value: TJSONValue; const Where, Key: string): IExpr;
 begin
   Result := nil;
-  if Obj = nil then
-    Exit;
-  Value := Obj.GetValue(Key);
-  if Value = nil then
-    Exit;
   if not (Value is TJSONString) then
   begin
     AddError(Format('%s: "%s" must be a text.', [Where, Key]));
@@ -272,18 +403,104 @@ begin
   end;
 end;
 
-function Section(Obj: TJSONObject; const Key, Where: string): TJSONObject;
+function Compile(Obj: TJSONObject; const Key, Where: string): IExpr;
 var
   Value: TJSONValue;
 begin
+  Result := nil;
+  if Obj = nil then
+    Exit;
   Value := Obj.GetValue(Key);
-  if Value is TJSONObject then
-    Result := TJSONObject(Value)
-  else
+  if Value <> nil then
+    Result := CompileText(Value, Where, Key);
+end;
+
+// {"Name": "expression", ...}, in order
+function CompileNamed(Obj: TJSONObject; const Key, Where: string): TArray<TNamedExpr>;
+var
+  Value: TJSONValue;
+  Pair: TJSONPair;
+  N: TNamedExpr;
+begin
+  Result := nil;
+  Value := Obj.GetValue(Key);
+  if Value = nil then
+    Exit;
+  if not (Value is TJSONObject) then
   begin
-    if Value <> nil then
-      AddError(Format('%s: "%s" must be an object.', [Where, Key]));
-    Result := nil;
+    AddError(Format('%s: "%s" must be an object of names and expressions.', [Where, Key]));
+    Exit;
+  end;
+  for Pair in TJSONObject(Value) do
+  begin
+    N.Name := Pair.JsonString.Value;
+    N.Expr := CompileText(Pair.JsonValue, Where + '.' + Key, N.Name);
+    if N.Expr <> nil then
+      Result := Result + [N];
+  end;
+end;
+
+procedure LoadRules(A: TAdapter; Value: TJSONValue; List: TObjectList<TElementRule>; const Where: string;
+  const LegacyHitTest: IExpr);
+var
+  Items: TArray<TJSONValue>;
+  Item: TJSONValue;
+  Obj: TJSONObject;
+  R: TElementRule;
+  I: Integer;
+  RuleWhere: string;
+  Id: TJSONValue;
+begin
+  Items := nil;
+  if Value is TJSONArray then
+    for I := 0 to TJSONArray(Value).Count - 1 do
+      Items := Items + [TJSONArray(Value).Items[I]]
+  else
+    Items := [Value];
+  for I := 0 to High(Items) do
+  begin
+    Item := Items[I];
+    if Value is TJSONArray then
+      RuleWhere := Format('%s[%d]', [Where, I])
+    else
+      RuleWhere := Where;
+    if not (Item is TJSONObject) then
+    begin
+      AddError(Format('%s: must be an object.', [RuleWhere]));
+      Continue;
+    end;
+    Obj := TJSONObject(Item);
+    R := TElementRule.Create;
+    List.Add(R);
+    R.Adapter := A;
+    R.Path := RuleWhere;
+    R.Index := I;
+    R.Vars := CompileNamed(Obj, 'vars', RuleWhere);
+    R.Lets := CompileNamed(Obj, 'let', RuleWhere);
+    R.Props := CompileNamed(Obj, 'properties', RuleWhere);
+    if Obj.GetValue('identity') is TJSONArray then
+      for Id in TJSONArray(Obj.GetValue('identity')) do
+        R.Identity := R.Identity + [Id.Value]
+    else if Obj.GetValue('identity') <> nil then
+      AddError(Format('%s: "identity" must be a list of property names.', [RuleWhere]));
+    R.Items := Compile(Obj, 'items', RuleWhere);
+    if R.Items = nil then
+      AddError(Format('%s: "items" is missing.', [RuleWhere]));
+    R.Where := Compile(Obj, 'where', RuleWhere);
+    R.Key := Compile(Obj, 'key', RuleWhere);
+    R.Obj := Compile(Obj, 'object', RuleWhere);
+    R.Name := Compile(Obj, 'name', RuleWhere);
+    R.Cls := Compile(Obj, 'class', RuleWhere);
+    R.Text := Compile(Obj, 'text', RuleWhere);
+    R.Hint := Compile(Obj, 'hint', RuleWhere);
+    R.Enabled := Compile(Obj, 'enabled', RuleWhere);
+    R.Visible := Compile(Obj, 'visible', RuleWhere);
+    R.Bounds := Compile(Obj, 'bounds', RuleWhere);
+    R.HitTest := Compile(Obj, 'hitTest', RuleWhere);
+    if (R.HitTest = nil) and (I = 0) then
+      R.HitTest := LegacyHitTest;
+    if Obj.GetValue('elements') <> nil then
+      LoadRules(A, Obj.GetValue('elements'), R.Children, RuleWhere + '.elements', nil);
   end;
 end;
 
@@ -291,7 +508,8 @@ procedure LoadAdapter(const FileName: string; Obj: TJSONObject);
 var
   A: TAdapter;
   Where: string;
-  Controls, Elements: TJSONObject;
+  Controls: TJSONObject;
+  Value: TJSONValue;
 begin
   A := TAdapter.Create;
   Adapters.Add(A);
@@ -301,22 +519,21 @@ begin
   if A.ClassName = '' then
     AddError(Format('%s: an adapter has no "class".', [ExtractFileName(FileName)]));
   A.Parent := Compile(Obj, 'parent', Where);
-  A.HitTest := Compile(Obj, 'hitTest', Where);
-  Controls := Section(Obj, 'controls', Where);
-  A.Controls.Items := Compile(Controls, 'items', Where + '.controls');
-  A.Controls.Where := Compile(Controls, 'where', Where + '.controls');
-  A.Controls.Select := Compile(Controls, 'select', Where + '.controls');
-  Elements := Section(Obj, 'elements', Where);
-  A.Elements.Items := Compile(Elements, 'items', Where + '.elements');
-  A.Elements.Where := Compile(Elements, 'where', Where + '.elements');
-  A.Elements.Obj := Compile(Elements, 'object', Where + '.elements');
-  A.Elements.Name := Compile(Elements, 'name', Where + '.elements');
-  A.Elements.Cls := Compile(Elements, 'class', Where + '.elements');
-  A.Elements.Text := Compile(Elements, 'text', Where + '.elements');
-  A.Elements.Hint := Compile(Elements, 'hint', Where + '.elements');
-  A.Elements.Enabled := Compile(Elements, 'enabled', Where + '.elements');
-  A.Elements.Visible := Compile(Elements, 'visible', Where + '.elements');
-  A.Elements.Bounds := Compile(Elements, 'bounds', Where + '.elements');
+  Value := Obj.GetValue('controls');
+  if Value is TJSONObject then
+  begin
+    Controls := TJSONObject(Value);
+    A.Controls.Items := Compile(Controls, 'items', Where + '.controls');
+    A.Controls.Where := Compile(Controls, 'where', Where + '.controls');
+    A.Controls.Select := Compile(Controls, 'select', Where + '.controls');
+  end
+  else if Value <> nil then
+    AddError(Format('%s: "controls" must be an object.', [Where]));
+  A.Vars := CompileNamed(Obj, 'vars', Where);
+  Value := Obj.GetValue('elements');
+  if Value <> nil then
+    // A "hitTest" next to "elements" is the first rule's
+    LoadRules(A, Value, A.Elements, Where + '.elements', Compile(Obj, 'hitTest', Where));
 end;
 
 procedure LoadFile(const FileName: string);
@@ -363,8 +580,9 @@ begin
   NewFiles := ListFiles(NewStamp);
   if Loaded and (NewStamp = Stamp) then
     Exit;
-  // Elements refer to the adapters
-  DropAllHosts;
+  // Elements refer to the rules
+  DropAllOwners;
+  Graveyard.Clear;
   Chains.Clear;
   Adapters.Clear;
   Errors.Clear;
@@ -380,7 +598,7 @@ begin
   Result := Files;
 end;
 
-{ Rules }
+{ Evaluation }
 
 // The adapters of Obj's class and its ancestors, most derived first
 function ChainOf(Obj: TObject): TArray<TAdapter>;
@@ -404,44 +622,37 @@ begin
   Chains.Add(Obj.ClassType, Result);
 end;
 
-function Describe(A: TAdapter; const Rule: string; const E: IExpr): string;
-begin
-  Result := Format('%s, %s.%s "%s"', [ExtractFileName(A.FileName), A.ClassName, Rule, E.Text]);
-end;
-
 // Evaluates E; False after recording the error
-function TryEval(A: TAdapter; const Rule: string; const E: IExpr; Scope: TExprScope; out V: TValue): Boolean;
+function TryEval(const Where, Rule: string; const E: IExpr; Scope: TExprScope; out V: TValue): Boolean;
 begin
   try
     V := E.Eval(Scope);
     Result := True;
   except
-    AddError(Format('%s: %s', [Describe(A, Rule, E), ExceptionMessage]));
+    AddError(Format('%s.%s "%s": %s', [Where, Rule, E.Text, ExceptionMessage]));
     V := TValue.Empty;
     Result := False;
   end;
 end;
 
-function TryItems(A: TAdapter; const Rule: string; const E: IExpr; Host: TObject; out Items: TArray<TValue>): Boolean;
+function TryItems(const Where, Rule: string; const E: IExpr; Scope: TExprScope; out Items: TArray<TValue>): Boolean;
 var
-  Scope: TExprScope;
   V: TValue;
 begin
   Items := nil;
-  Scope := TExprScope.Create(Host);
+  Result := TryEval(Where, Rule, E, Scope, V);
+  if Result then
   try
-    Scope.SetVar('Host', Host);
-    Result := TryEval(A, Rule, E, Scope, V);
-    if Result then
-    try
-      Items := ValueItems(V);
-    except
-      AddError(Format('%s: %s', [Describe(A, Rule, E), ExceptionMessage]));
-      Result := False;
-    end;
-  finally
-    Scope.Free;
+    Items := ValueItems(V);
+  except
+    AddError(Format('%s.%s "%s": %s', [Where, Rule, E.Text, ExceptionMessage]));
+    Result := False;
   end;
+end;
+
+function AdapterWhere(A: TAdapter): string;
+begin
+  Result := Format('%s, %s', [ExtractFileName(A.FileName), A.ClassName]);
 end;
 
 function AdapterParent(Ctrl: TObject): TObject;
@@ -451,7 +662,7 @@ var
   V: TValue;
 begin
   Result := nil;
-  if Ctrl = nil then
+  if (Ctrl = nil) or IsElement(Ctrl) then
     Exit;
   for A in ChainOf(Ctrl) do
     if A.Parent <> nil then
@@ -459,7 +670,7 @@ begin
       Scope := TExprScope.Create(Ctrl);
       try
         Scope.SetVar('Host', Ctrl);
-        if TryEval(A, 'parent', A.Parent, Scope, V) then
+        if TryEval(AdapterWhere(A), 'parent', A.Parent, Scope, V) then
           Result := ValueToObject(V);
       finally
         Scope.Free;
@@ -473,76 +684,148 @@ var
   A: TAdapter;
   Items: TArray<TValue>;
   Item, V: TValue;
-  Scope: TExprScope;
+  Scope, ItemScope: TExprScope;
   I: Integer;
   Obj: TObject;
 begin
   Result := nil;
+  if IsElement(Ctrl) then
+    Exit;
   for A in ChainOf(Ctrl) do
     if A.Controls.Items <> nil then
     begin
-      if not TryItems(A, 'controls.items', A.Controls.Items, Ctrl, Items) then
-        Exit;
-      for I := 0 to High(Items) do
-      begin
-        Item := Items[I];
-        Scope := TExprScope.Create(Item);
-        try
-          Scope.SetVar('Host', Ctrl);
-          Scope.SetVar('Index', TValue.From<Integer>(I));
-          if A.Controls.Where <> nil then
-            if not TryEval(A, 'controls.where', A.Controls.Where, Scope, V) or not ValueToBool(V) then
-              Continue;
-          if A.Controls.Select <> nil then
-          begin
-            if not TryEval(A, 'controls.select', A.Controls.Select, Scope, V) then
-              Continue;
-            Obj := ValueToObject(V);
-          end
-          else
-            Obj := ValueToObject(Item);
-          if (Obj <> nil) and (Obj <> Ctrl) then
-            Result := Result + [Obj];
-        finally
-          Scope.Free;
+      Scope := TExprScope.Create(Ctrl);
+      try
+        Scope.SetVar('Host', Ctrl);
+        if not TryItems(AdapterWhere(A), 'controls.items', A.Controls.Items, Scope, Items) then
+          Exit;
+        for I := 0 to High(Items) do
+        begin
+          Item := Items[I];
+          ItemScope := TExprScope.Create(Item, Scope);
+          try
+            ItemScope.SetVar('Index', TValue.From<Integer>(I));
+            if A.Controls.Where <> nil then
+              if not TryEval(AdapterWhere(A), 'controls.where', A.Controls.Where, ItemScope, V) or
+                not ValueToBool(V) then
+                Continue;
+            if A.Controls.Select <> nil then
+            begin
+              if not TryEval(AdapterWhere(A), 'controls.select', A.Controls.Select, ItemScope, V) then
+                Continue;
+              Obj := ValueToObject(V);
+            end
+            else
+              Obj := ValueToObject(Item);
+            if (Obj <> nil) and (Obj <> Ctrl) then
+              Result := Result + [Obj];
+          finally
+            ItemScope.Free;
+          end;
         end;
+      finally
+        Scope.Free;
       end;
       Exit;
     end;
 end;
 
-function ElementAdapter(Ctrl: TObject): TAdapter;
+// The rules for Owner's elements; Host and the owner's item with them
+function RulesOf(Owner: TObject; out Host: TObject; out OwnerItem: TValue): TList<TElementRule>;
 var
   A: TAdapter;
+  E: TVirtualElement;
 begin
-  for A in ChainOf(Ctrl) do
-    if A.Elements.Items <> nil then
-      Exit(A);
   Result := nil;
+  if Owner = nil then
+    Exit;
+  if IsElement(Owner) then
+  begin
+    E := TVirtualElement(Owner);
+    Host := E.Host;
+    OwnerItem := E.Item;
+    if E.Rule.Children.Count > 0 then
+      Result := E.Rule.Children;
+    Exit;
+  end;
+  Host := Owner;
+  OwnerItem := Owner;
+  for A in ChainOf(Owner) do
+    if A.Elements.Count > 0 then
+      Exit(A.Elements);
 end;
 
-function HasElements(Ctrl: TObject): Boolean;
+function HasElements(Owner: TObject): Boolean;
+var
+  Host: TObject;
+  OwnerItem: TValue;
 begin
-  Result := (Ctrl <> nil) and (ElementAdapter(Ctrl) <> nil);
+  Result := RulesOf(Owner, Host, OwnerItem) <> nil;
 end;
 
-procedure FillElement(A: TAdapter; E: TVirtualElement; const Item: TValue; Scope: TExprScope);
+// The adapter's "vars", computed on the control; the parent of the rules'
+// scopes
+function HostScope(A: TAdapter; Host: TObject): TExprScope;
+var
+  N: TNamedExpr;
+  V: TValue;
+begin
+  Result := TExprScope.Create(Host);
+  Result.SetVar('Host', Host);
+  for N in A.Vars do
+  begin
+    TryEval(AdapterWhere(A), 'vars.' + N.Name, N.Expr, Result, V);
+    Result.SetVar(N.Name, V);
+  end;
+end;
+
+// Scope of "vars", "items" and "hitTest": Self and Parent are the owner's item
+function OwnerScope(R: TElementRule; Host: TObject; const OwnerItem: TValue; Outer: TExprScope): TExprScope;
+var
+  N: TNamedExpr;
+  V: TValue;
+begin
+  Result := TExprScope.Create(OwnerItem, Outer);
+  Result.SetVar('Host', Host);
+  Result.SetVar('Parent', OwnerItem);
+  for N in R.Vars do
+  begin
+    TryEval(R.Path, 'vars.' + N.Name, N.Expr, Result, V);
+    Result.SetVar(N.Name, V);
+  end;
+end;
+
+function ItemKey(R: TElementRule; const Item: TValue; Index: Integer; Scope: TExprScope): string;
+var
+  V: TValue;
+begin
+  if (R.Key <> nil) and TryEval(R.Path, 'key', R.Key, Scope, V) then
+    Result := Format('%d:k:%s', [R.Index, ValueToText(V)])
+  else if (Item.Kind = tkClass) and not Item.IsEmpty then
+    Result := Format('%d:o:%p', [R.Index, Pointer(Item.AsObject)])
+  else
+    Result := Format('%d:i:%d', [R.Index, Index]);
+end;
+
+procedure FillElement(R: TElementRule; E: TVirtualElement; Scope: TExprScope);
 var
   V: TValue;
   S: string;
+  N: TNamedExpr;
 begin
   // The object first: the defaults of the other values come from it
-  E.Source := ValueToObject(Item);
-  if (A.Elements.Obj <> nil) and TryEval(A, 'elements.object', A.Elements.Obj, Scope, V) then
+  E.Source := ValueToObject(E.Item);
+  if (R.Obj <> nil) and TryEval(R.Path, 'object', R.Obj, Scope, V) then
     E.Source := ValueToObject(V);
+  Scope.SetVar('Object', E.Source);
 
   E.ElementName := '';
-  if (A.Elements.Name <> nil) and TryEval(A, 'elements.name', A.Elements.Name, Scope, V) then
+  if (R.Name <> nil) and TryEval(R.Path, 'name', R.Name, Scope, V) then
     E.ElementName := ValueToText(V)
   else if (E.Source <> nil) and IsKindOf(E.Source, TComponent) then
     E.ElementName := TComponent(E.Source).Name;
 
-  if (A.Elements.Cls <> nil) and TryEval(A, 'elements.class', A.Elements.Cls, Scope, V) then
+  if (R.Cls <> nil) and TryEval(R.Path, 'class', R.Cls, Scope, V) then
     E.ElementClass := ValueToText(V)
   else if E.Source <> nil then
     E.ElementClass := E.Source.ClassName
@@ -550,154 +833,204 @@ begin
     E.ElementClass := 'TVirtualElement';
 
   E.Text := '';
-  if (A.Elements.Text <> nil) and TryEval(A, 'elements.text', A.Elements.Text, Scope, V) then
+  if (R.Text <> nil) and TryEval(R.Path, 'text', R.Text, Scope, V) then
     E.Text := ValueToText(V)
   else if (E.Source <> nil) and PropString(E.Source, 'Caption', S) then
     E.Text := S;
 
   E.Hint := '';
-  if (A.Elements.Hint <> nil) and TryEval(A, 'elements.hint', A.Elements.Hint, Scope, V) then
+  if (R.Hint <> nil) and TryEval(R.Path, 'hint', R.Hint, Scope, V) then
     E.Hint := ValueToText(V)
   else if (E.Source <> nil) and PropString(E.Source, 'Hint', S) then
     E.Hint := S;
 
-  if (A.Elements.Enabled <> nil) and TryEval(A, 'elements.enabled', A.Elements.Enabled, Scope, V) then
+  if (R.Enabled <> nil) and TryEval(R.Path, 'enabled', R.Enabled, Scope, V) then
     E.Enabled := ValueToBool(V)
   else
     E.Enabled := (E.Source = nil) or PropBool(E.Source, 'Enabled', True);
 
   E.Visible := True;
-  if (A.Elements.Visible <> nil) and TryEval(A, 'elements.visible', A.Elements.Visible, Scope, V) then
+  if (R.Visible <> nil) and TryEval(R.Path, 'visible', R.Visible, Scope, V) then
     E.Visible := ValueToBool(V);
 
   E.HasBounds := False;
   E.Bounds := TRect.Empty;
-  if (A.Elements.Bounds <> nil) and TryEval(A, 'elements.bounds', A.Elements.Bounds, Scope, V) then
+  if (R.Bounds <> nil) and TryEval(R.Path, 'bounds', R.Bounds, Scope, V) then
   begin
     E.HasBounds := ValueToRect(V, E.Bounds);
     if not E.HasBounds and not ValueIsNil(V) then
-      AddError(Format('%s: %s is not a TRect.', [Describe(A, 'elements.bounds', A.Elements.Bounds), ValueToText(V)]));
+      AddError(Format('%s.bounds "%s": %s is not a TRect.', [R.Path, R.Bounds.Text, ValueToText(V)]));
   end;
+
+  E.Props := nil;
+  for N in R.Props do
+    if TryEval(R.Path, 'properties.' + N.Name, N.Expr, Scope, V) then
+      E.Props := E.Props + [TPair<string, string>.Create(N.Name, ValueToText(V))];
 end;
 
-function ElementsOf(Ctrl: TObject): TArray<TVirtualElement>;
+function ElementsOf(Owner: TObject): TArray<TVirtualElement>;
 var
-  A: TAdapter;
+  Rules: TList<TElementRule>;
+  R: TElementRule;
+  Host: TObject;
+  OwnerItem, Item, V: TValue;
   Items: TArray<TValue>;
-  Item, V: TValue;
-  Entry: THostElements;
-  Old: TDictionary<Pointer, TVirtualElement>;
-  Scope: TExprScope;
+  Entry: TOwnerElements;
+  Old: TDictionary<string, TVirtualElement>;
+  Outer, Scope, ItemScope: TExprScope;
   E: TVirtualElement;
-  Key: Pointer;
+  Key: string;
+  N: TNamedExpr;
   I: Integer;
 begin
   Result := nil;
-  if Ctrl = nil then
-    Exit;
-  A := ElementAdapter(Ctrl);
-  if A = nil then
+  Rules := RulesOf(Owner, Host, OwnerItem);
+  if Rules = nil then
   begin
-    DropHost(Ctrl);
+    DropOwner(Owner);
     Exit;
   end;
-  if not TryItems(A, 'elements.items', A.Elements.Items, Ctrl, Items) then
-    Items := nil;
-  Entry := HostEntry(Ctrl);
-  // The same instance for the same item, so that addresses stay valid
-  Old := TDictionary<Pointer, TVirtualElement>.Create;
+  Entry := OwnerEntry(Owner);
+  Outer := HostScope(Rules[0].Adapter, Host);
+  // The same instance for the same key, so that addresses stay valid
+  Old := TDictionary<string, TVirtualElement>.Create;
   try
     for E in Entry.List do
-      Old.AddOrSetValue(E.FKey, E);
-    Entry.List.Clear;
-    for I := 0 to High(Items) do
-    begin
-      Item := Items[I];
-      if Item.Kind = tkClass then
-        Key := Item.AsObject
+      if Old.ContainsKey(E.FKey) then
+        Bury(E)
       else
-        Key := Pointer(NativeInt(I) + 1);
-      Scope := TExprScope.Create(Item);
+        Old.Add(E.FKey, E);
+    Entry.List.Clear;
+    for R in Rules do
+    begin
+      if R.Items = nil then
+        Continue;
+      Scope := OwnerScope(R, Host, OwnerItem, Outer);
       try
-        Scope.SetVar('Host', Ctrl);
-        Scope.SetVar('Index', TValue.From<Integer>(I));
-        if A.Elements.Where <> nil then
-          if not TryEval(A, 'elements.where', A.Elements.Where, Scope, V) or not ValueToBool(V) then
-            Continue;
-        if Old.TryGetValue(Key, E) then
-          Old.Remove(Key)
-        else
+        if not TryItems(R.Path, 'items', R.Items, Scope, Items) then
+          Continue;
+        for I := 0 to High(Items) do
         begin
-          E := TVirtualElement.Create;
-          E.FKey := Key;
+          Item := Items[I];
+          ItemScope := TExprScope.Create(Item, Scope);
+          try
+            ItemScope.SetVar('Index', TValue.From<Integer>(I));
+            for N in R.Lets do
+            begin
+              TryEval(R.Path, 'let.' + N.Name, N.Expr, ItemScope, V);
+              ItemScope.SetVar(N.Name, V);
+            end;
+            if R.Where <> nil then
+              if not TryEval(R.Path, 'where', R.Where, ItemScope, V) or not ValueToBool(V) then
+                Continue;
+            Key := ItemKey(R, Item, I, ItemScope);
+            if Old.TryGetValue(Key, E) then
+              Old.Remove(Key)
+            else
+            begin
+              // Two items with one key: the second gets an element of its own
+              E := TVirtualElement.Create;
+              E.FKey := Key;
+            end;
+            E.Host := Host;
+            E.Owner := Owner;
+            E.Rule := R;
+            E.Item := Item;
+            E.Index := Entry.List.Count;
+            Entry.List.Add(E);
+            FillElement(R, E, ItemScope);
+          finally
+            ItemScope.Free;
+          end;
         end;
-        E.Host := Ctrl;
-        E.Adapter := A;
-        E.Index := Entry.List.Count;
-        Entry.List.Add(E);
-        FillElement(A, E, Item, Scope);
       finally
         Scope.Free;
       end;
     end;
-    Graveyard.AddRange(Old.Values);
+    for E in Old.Values do
+      Bury(E);
   finally
     Old.Free;
+    Outer.Free;
   end;
   Result := Entry.List.ToArray;
 end;
 
-function ElementAt(Ctrl: TObject; const ClientPt: TPoint): TVirtualElement;
+// Owner's element at the point, by a rule's hitTest or by bounds
+function DirectElementAt(Owner: TObject; const ClientPt: TPoint): TVirtualElement;
 var
   Elements: TArray<TVirtualElement>;
-  A, Hit: TAdapter;
+  Rules: TList<TElementRule>;
+  R: TElementRule;
+  Host: TObject;
+  OwnerItem, V: TValue;
   E: TVirtualElement;
-  Scope: TExprScope;
-  V: TValue;
+  Outer, Scope: TExprScope;
   Obj: TObject;
-  Index: Int64;
+  Index, N: Int64;
 begin
   Result := nil;
-  Elements := ElementsOf(Ctrl);
+  Elements := ElementsOf(Owner);
   if Elements = nil then
     Exit;
-  Hit := nil;
-  for A in ChainOf(Ctrl) do
-    if A.HitTest <> nil then
-    begin
-      Hit := A;
-      Break;
-    end;
-  if Hit <> nil then
+  Rules := RulesOf(Owner, Host, OwnerItem);
+  Outer := nil;
+  try
+  for R in Rules do
   begin
-    Scope := TExprScope.Create(Ctrl);
+    if R.HitTest = nil then
+      Continue;
+    if Outer = nil then
+      Outer := HostScope(R.Adapter, Host);
+    Scope := OwnerScope(R, Host, OwnerItem, Outer);
     try
-      Scope.SetVar('Host', Ctrl);
       Scope.SetVar('Point', TValue.From<TPoint>(ClientPt));
-      if TryEval(Hit, 'hitTest', Hit.HitTest, Scope, V) then
+      if not TryEval(R.Path, 'hitTest', R.HitTest, Scope, V) or ValueIsNil(V) then
+        Continue;
+      Obj := ValueToObject(V);
+      if Obj <> nil then
       begin
-        if ValueIsNil(V) then
-          Exit;
-        Obj := ValueToObject(V);
-        if Obj <> nil then
-        begin
-          for E in Elements do
-            if (E.FKey = Pointer(Obj)) or (E.Source = Obj) then
-              Exit(E);
-          Exit;
-        end;
-        Index := ValueToInt(V);
-        if (Index >= 0) and (Index < Length(Elements)) then
-          Result := Elements[Index];
-        Exit;
+        for E in Elements do
+          if (E.Rule = R) and ((ValueToObject(E.Item) = Obj) or (E.Source = Obj)) then
+            Exit(E);
+        Continue;
       end;
+      Index := ValueToInt(V);
+      N := 0;
+      for E in Elements do
+        if E.Rule = R then
+        begin
+          if N = Index then
+            Exit(E);
+          Inc(N);
+        end;
     finally
       Scope.Free;
     end;
   end;
+  finally
+    Outer.Free;
+  end;
   for E in Elements do
     if E.Visible and E.HasBounds and E.Bounds.Contains(ClientPt) then
       Exit(E);
+end;
+
+function ElementAt(Ctrl: TObject; const ClientPt: TPoint): TVirtualElement;
+var
+  Inner: TVirtualElement;
+  Depth: Integer;
+begin
+  Result := DirectElementAt(Ctrl, ClientPt);
+  Depth := 0;
+  while (Result <> nil) and (Depth < 20) do
+  begin
+    Inner := DirectElementAt(Result, ClientPt);
+    if Inner = nil then
+      Break;
+    Result := Inner;
+    Inc(Depth);
+  end;
 end;
 
 function IsElement(Obj: TObject): Boolean;
@@ -708,15 +1041,15 @@ end;
 initialization
   Adapters := TObjectList<TAdapter>.Create;
   Chains := TDictionary<TClass, TArray<TAdapter>>.Create;
-  Hosts := TObjectDictionary<TObject, THostElements>.Create([doOwnsValues]);
+  Owners := TDictionary<TObject, TOwnerElements>.Create;
   Watcher := THostWatcher.Create(nil);
   Errors := TList<string>.Create;
   Graveyard := TObjectList<TVirtualElement>.Create;
 finalization
-  // Hosts that live on must not notify a freed watcher
-  DropAllHosts;
+  // Controls that live on must not notify a freed watcher
+  DropAllOwners;
   Watcher.Free;
-  Hosts.Free;
+  Owners.Free;
   Chains.Free;
   Adapters.Free;
   Errors.Free;

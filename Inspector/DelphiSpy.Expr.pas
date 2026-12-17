@@ -25,6 +25,18 @@ unit DelphiSpy.Expr;
   IsKindOf(obj, 'TClassName') (by class name, ancestors too), Count(list),
   Str(x).
 
+  Lists (a TCollection, an object with Count and a default indexed
+  property, an array): Range(n) and Range(from, to) are the numbers from..to-1;
+  Map(list, e) the values of e for each item, Filter(list, c) the items for
+  which c holds, Find(list, c) the first of them (or nil), Sum(list, e) the
+  sum of the values of e. In e and c, Self is the item; the other names
+  keep their values. Lists that these functions make are indexed with [i].
+
+  WithProp(obj, 'Prop', value, e) sets obj's property Prop to value,
+  evaluates e, and sets Prop back: for state that controls what a getter
+  returns (a data link's ActiveRecord, as grids switch it to paint each
+  row). Variants are read as the values they hold.
+
   Methods run the target's own code; Free, Destroy, constructors and
   methods with var or out parameters are refused. }
 
@@ -41,8 +53,10 @@ type
   TExprScope = class
   private
     FVars: TDictionary<string, TValue>;
+    FParent: TExprScope;
   public
-    constructor Create(const SelfValue: TValue);
+    // Names that the scope doesn't have are looked up in Parent
+    constructor Create(const SelfValue: TValue; Parent: TExprScope = nil);
     destructor Destroy; override;
     procedure SetVar(const Name: string; const Value: TValue);
     function TryGetVar(const Name: string; out Value: TValue): Boolean;
@@ -74,7 +88,7 @@ function ValueItems(const V: TValue): TArray<TValue>;
 implementation
 
 uses
-  System.TypInfo, System.Classes, System.Generics.Defaults, System.Math,
+  System.TypInfo, System.Classes, System.Generics.Defaults, System.Math, System.Variants,
   DelphiSpy.RttiAccess, DelphiSpy.Target;
 
 type
@@ -92,9 +106,10 @@ type
 
 { TExprScope }
 
-constructor TExprScope.Create(const SelfValue: TValue);
+constructor TExprScope.Create(const SelfValue: TValue; Parent: TExprScope);
 begin
   inherited Create;
+  FParent := Parent;
   FVars := TDictionary<string, TValue>.Create(TIStringComparer.Ordinal);
   FVars.AddOrSetValue('Self', SelfValue);
 end;
@@ -113,6 +128,8 @@ end;
 function TExprScope.TryGetVar(const Name: string; out Value: TValue): Boolean;
 begin
   Result := FVars.TryGetValue(Name, Value);
+  if not Result and (FParent <> nil) then
+    Result := FParent.TryGetVar(Name, Value);
 end;
 
 { TExpr }
@@ -199,14 +216,67 @@ begin
   end;
 end;
 
+// The items of the lists that the functions make are TValues themselves
+function Unwrap(const V: TValue): TValue;
+begin
+  if V.TypeInfo = TypeInfo(TValue) then
+    Result := V.AsType<TValue>
+  else
+    Result := V;
+end;
+
+// A variant as the value it holds (Null and Unassigned as nil); other values
+// as they are. By the variant's type: TValue.FromVariant raises for some.
+function Normalize(const V: TValue): TValue;
+var
+  Vr: Variant;
+begin
+  if V.Kind <> tkVariant then
+    Exit(V);
+  Vr := V.AsVariant;
+  if VarIsNull(Vr) or VarIsEmpty(Vr) then
+    Exit(TValue.Empty);
+  case VarType(Vr) and varTypeMask of
+    varBoolean:
+      Result := TValue.From<Boolean>(Boolean(Vr));
+    varShortInt, varSmallint, varInteger, varByte, varWord, varLongWord, varInt64, varUInt64:
+      Result := TValue.From<Int64>(Int64(Vr));
+    varSingle, varDouble, varCurrency:
+      Result := TValue.From<Extended>(Extended(Vr));
+    varDate:
+      Result := TValue.From<TDateTime>(VarToDateTime(Vr));
+  else
+    Result := TValue.From<string>(VarToStr(Vr));
+  end;
+end;
+
+function MakeList(const Items: TArray<TValue>): TValue;
+begin
+  Result := TValue.From<TArray<TValue>>(Items);
+end;
+
 function ValueToText(const V: TValue): string;
 var
   Obj: TObject;
   R: TRect;
+  I: Integer;
 begin
   if ValueIsNil(V) then
     Exit('');
   case V.Kind of
+    tkVariant:
+      Result := ValueToText(Normalize(V));
+    tkDynArray:
+      begin
+        Result := '';
+        for I := 0 to V.GetArrayLength - 1 do
+        begin
+          if I > 0 then
+            Result := Result + ', ';
+          Result := Result + ValueToText(Unwrap(V.GetArrayElement(I)));
+        end;
+        Result := '[' + Result + ']';
+      end;
     tkString, tkLString, tkWString, tkUString:
       Result := V.AsString;
     tkEnumeration:
@@ -217,7 +287,14 @@ begin
     tkInteger, tkInt64:
       Result := IntToStr(V.AsOrdinal);
     tkFloat:
-      Result := FloatToStr(V.AsExtended);
+      if SameText(GetTypeName(V.TypeInfo), 'TDateTime') then
+        Result := DateTimeToStr(V.AsExtended)
+      else if SameText(GetTypeName(V.TypeInfo), 'TDate') then
+        Result := DateToStr(V.AsExtended)
+      else if SameText(GetTypeName(V.TypeInfo), 'TTime') then
+        Result := TimeToStr(V.AsExtended)
+      else
+        Result := FloatToStr(V.AsExtended);
     tkClass:
       begin
         Obj := V.AsObject;
@@ -358,15 +435,18 @@ begin
         T := ObjType(Obj);
         P := T.GetProperty(Name);
         if (P <> nil) and P.IsReadable and (P.PropertyType <> nil) then
-          Exit(P.GetValue(Obj));
+          Exit(Normalize(P.GetValue(Obj)));
         F := T.GetField(Name);
         if (F <> nil) and (F.FieldType <> nil) then
-          Exit(F.GetValue(Obj));
+          Exit(Normalize(F.GetValue(Obj)));
         raise EExprError.CreateFmt('%s has no property %s.', [Obj.ClassName, Name]);
       end;
     tkClassRef:
       if SameText(Name, 'ClassName') then
         Exit(Base.AsClass.ClassName);
+    tkDynArray, tkArray:
+      if SameText(Name, 'Count') or SameText(Name, 'Length') then
+        Exit(TValue.From<Integer>(Base.GetArrayLength));
     tkRecord, tkMRecord:
       begin
         T := Context.GetType(Base.TypeInfo);
@@ -419,7 +499,7 @@ begin
     Index := ValueToInt(Args[0]);
     if (Index < 0) or (Index >= Base.GetArrayLength) then
       raise EExprError.CreateFmt('Index %d out of range (%d items).', [Index, Base.GetArrayLength]);
-    Exit(Base.GetArrayElement(Index));
+    Exit(Unwrap(Base.GetArrayElement(Index)));
   end;
   if Base.Kind <> tkClass then
     raise EExprError.CreateFmt('%s can''t be indexed.', [DescribeValue(Base)]);
@@ -444,7 +524,7 @@ begin
   SetLength(Converted, Length(Args));
   for I := 0 to High(Args) do
     Converted[I] := ConvertArg(Args[I], Params[I].ParamType);
-  Result := P.GetValue(Obj, Converted);
+  Result := Normalize(P.GetValue(Obj, Converted));
 end;
 
 function IsRefusedMethod(M: TRttiMethod): Boolean;
@@ -491,6 +571,7 @@ begin
     Result := Found.Invoke(Obj.ClassType, Converted)
   else
     Result := Found.Invoke(Obj, Converted);
+  Result := Normalize(Result);
 end;
 
 function ValueItems(const V: TValue): TArray<TValue>;
@@ -509,7 +590,7 @@ begin
   begin
     SetLength(Result, V.GetArrayLength);
     for I := 0 to High(Result) do
-      Result[I] := V.GetArrayElement(I);
+      Result[I] := Unwrap(V.GetArrayElement(I));
     Exit;
   end;
   if V.Kind <> tkClass then
@@ -642,10 +723,13 @@ begin
   Result :=
     function(Scope: TExprScope): TValue
     var
-      Obj: TValue;
+      Obj, Var_: TValue;
     begin
       if Assigned(Base) then
         Obj := Base(Scope)
+      else if Scope.TryGetVar(Name, Var_) then
+        // Cols[2]: an item of a variable
+        Exit(GetIndexed(Var_, '', EvalAll(Args, Scope)))
       else
         Obj := SelfOf(Scope);
       Result := GetIndexed(Obj, Name, EvalAll(Args, Scope));
@@ -739,6 +823,50 @@ begin
     end;
 end;
 
+// Map, Filter, Find and Sum: E evaluated for each item of List, as Self
+function MakeListFunction(const Name: string; const List, E: TEval): TEval;
+begin
+  Result :=
+    function(Scope: TExprScope): TValue
+    var
+      Items, Kept: TArray<TValue>;
+      Item, V, Total: TValue;
+      ItemScope: TExprScope;
+    begin
+      Items := ValueItems(List(Scope));
+      Kept := nil;
+      Total := TValue.From<Int64>(0);
+      for Item in Items do
+      begin
+        ItemScope := TExprScope.Create(Item, Scope);
+        try
+          V := E(ItemScope);
+        finally
+          ItemScope.Free;
+        end;
+        if SameText(Name, 'Map') then
+          Kept := Kept + [V]
+        else if SameText(Name, 'Sum') then
+        begin
+          if not ValueIsNil(V) then
+            Total := Arithmetic('+', Total, V);
+        end
+        else if ValueToBool(V) then
+        begin
+          if SameText(Name, 'Find') then
+            Exit(Item);
+          Kept := Kept + [Item];
+        end;
+      end;
+      if SameText(Name, 'Sum') then
+        Result := Total
+      else if SameText(Name, 'Find') then
+        Result := TValue.Empty
+      else
+        Result := MakeList(Kept);
+    end;
+end;
+
 procedure CheckArgCount(const Name: string; const Args: TArray<TEval>; N: Integer);
 begin
   if Length(Args) <> N then
@@ -817,6 +945,70 @@ begin
       function(Scope: TExprScope): TValue
       begin
         Result := ValueToText(Args[0](Scope));
+      end;
+  end
+  else if SameText(Name, 'Range') then
+  begin
+    if not (Length(Args) in [1, 2]) then
+      raise EExprError.Create('Range() takes 1 or 2 arguments.');
+    Result :=
+      function(Scope: TExprScope): TValue
+      var
+        First, Last, I: Int64;
+        Items: TArray<TValue>;
+      begin
+        if Length(Args) = 1 then
+        begin
+          First := 0;
+          Last := ValueToInt(Args[0](Scope));
+        end
+        else
+        begin
+          First := ValueToInt(Args[0](Scope));
+          Last := ValueToInt(Args[1](Scope));
+        end;
+        Items := nil;
+        if Last > First then
+        begin
+          if Last - First > 100000 then
+            raise EExprError.CreateFmt('Range(%d, %d) is too long.', [First, Last]);
+          SetLength(Items, Last - First);
+          for I := First to Last - 1 do
+            Items[I - First] := TValue.From<Int64>(I);
+        end;
+        Result := MakeList(Items);
+      end;
+  end
+  else if SameText(Name, 'Map') or SameText(Name, 'Filter') or SameText(Name, 'Find') or SameText(Name, 'Sum') then
+  begin
+    CheckArgCount(Name, Args, 2);
+    Result := MakeListFunction(Name, Args[0], Args[1]);
+  end
+  else if SameText(Name, 'WithProp') then
+  begin
+    CheckArgCount(Name, Args, 4);
+    Result :=
+      function(Scope: TExprScope): TValue
+      var
+        Obj: TObject;
+        PropName: string;
+        P: TRttiProperty;
+        Old: TValue;
+      begin
+        Obj := ValueToObject(Args[0](Scope));
+        if Obj = nil then
+          Exit(TValue.Empty);
+        PropName := ValueToText(Args[1](Scope));
+        P := ObjType(Obj).GetProperty(PropName);
+        if (P = nil) or not P.IsReadable or not P.IsWritable then
+          raise EExprError.CreateFmt('%s has no property %s that can be read and set.', [Obj.ClassName, PropName]);
+        Old := P.GetValue(Obj);
+        P.SetValue(Obj, ConvertArg(Args[2](Scope), P.PropertyType));
+        try
+          Result := Args[3](Scope);
+        finally
+          P.SetValue(Obj, Old);
+        end;
       end;
   end;
 end;

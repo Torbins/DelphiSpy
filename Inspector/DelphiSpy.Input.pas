@@ -11,7 +11,8 @@ unit DelphiSpy.Input;
              (TLabel, TSpeedButton) gets them through its parent's window, a
              FireMonkey control through its form's.
     "text":  "..."  WM_CHAR for each character (line breaks as Enter), to
-             the control, which is focused first.
+             the control, which is focused first, or to the window inside
+             it that has the focus (a grid's in-place editor).
     "keys":  "Ctrl+S", "Tab Tab Enter", "Alt+F4", "Shift+Home Delete"
              WM_KEYDOWN and WM_KEYUP (WM_SYSKEYDOWN, WM_SYSKEYUP with Alt) for
              each key of a chord, chords separated by spaces; to the focused

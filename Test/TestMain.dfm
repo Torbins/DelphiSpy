@@ -2,7 +2,7 @@ object frmTest: TfrmTest
   Left = 200
   Top = 200
   Caption = 'DelphiSpy Test'
-  ClientHeight = 360
+  ClientHeight = 460
   ClientWidth = 460
   Color = clBtnFace
   Font.Charset = DEFAULT_CHARSET
@@ -144,9 +144,21 @@ object frmTest: TfrmTest
     HotKey = 16467
     TabOrder = 10
   end
+  object sgCells: TStringGrid
+    Left = 16
+    Top = 344
+    Width = 420
+    Height = 92
+    ColCount = 3
+    DefaultRowHeight = 20
+    FixedCols = 0
+    RowCount = 4
+    Options = [goFixedVertLine, goFixedHorzLine, goVertLine, goHorzLine, goEditing]
+    TabOrder = 11
+  end
   object sbMain: TStatusBar
     Left = 0
-    Top = 341
+    Top = 441
     Width = 460
     Height = 19
     Panels = <
