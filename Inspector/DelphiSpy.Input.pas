@@ -9,7 +9,10 @@ unit DelphiSpy.Input;
              "double" also WM_LBUTTONDBLCLK and up), at the control's center
              or at "x", "y" (physical screen coordinates). A graphic control
              (TLabel, TSpeedButton) gets them through its parent's window, a
-             FireMonkey control through its form's.
+             FireMonkey control through its form's. FireMonkey of Delphi
+             10.4 takes the point of mouse messages from the cursor, so its
+             inspector has the form's MouseMove, MouseDown and MouseUp called
+             instead, in order with the other input (TInputTarget.MouseCall).
     "text":  "..."  WM_CHAR for each character (line breaks as Enter), to
              the control, which is focused first, or to the window inside
              it that has the focus (a grid's in-place editor).
@@ -51,6 +54,11 @@ type
     KeyWindow: TFunc<HWND>;
     // The TApplication, for waiting until idle
     App: TObject;
+    // Instead of posting mouse messages to MouseWnd, posted steps call it with
+    // each message and the point in MouseWnd's client coordinates, in order
+    // with the other input; may be nil. For frameworks that don't take the
+    // point from the messages (FireMonkey of Delphi 10.4 reads the cursor).
+    MouseCall: TProc<UINT, TPoint>;
   end;
 
 // Op "input": posts the input and returns the reply, or '' if the reply
@@ -66,6 +74,7 @@ uses
 const
   // WParam: a virtual key, LParam: 1 down, 0 up
   WM_DELPHISPY_KEYSTATE = WM_APP + $5351;
+  WM_DELPHISPY_MOUSECALL = WM_APP + $5352;
   DefaultTimeout = 10000;
 
 type
@@ -101,9 +110,19 @@ const
     (Name: 'Num5'; Key: VK_NUMPAD5), (Name: 'Num6'; Key: VK_NUMPAD6), (Name: 'Num7'; Key: VK_NUMPAD7),
     (Name: 'Num8'; Key: VK_NUMPAD8));
 
+type
+  TMouseCallStep = record
+    Call: TProc<UINT, TPoint>;
+    Msg: UINT;
+    Point: TPoint;
+  end;
+
 var
   Finalized: Boolean;
   StateWindow: HWND;
+  // The steps of MouseCall, by the id their messages carry
+  MouseCallSteps: TDictionary<NativeUInt, TMouseCallStep>;
+  NextMouseCallId: NativeUInt;
 
 { Key states }
 
@@ -134,10 +153,25 @@ begin
 end;
 
 function StateWndProc(Wnd: HWND; Msg: UINT; WParam: WPARAM; LParam: LPARAM): LRESULT; stdcall;
+var
+  Step: TMouseCallStep;
 begin
   if not Finalized and (Msg = WM_DELPHISPY_KEYSTATE) then
   begin
     SetKeyState(Word(WParam), LParam <> 0);
+    Exit(0);
+  end;
+  if not Finalized and (Msg = WM_DELPHISPY_MOUSECALL) then
+  begin
+    if MouseCallSteps.TryGetValue(NativeUInt(WParam), Step) then
+    begin
+      MouseCallSteps.Remove(NativeUInt(WParam));
+      try
+        Step.Call(Step.Msg, Step.Point);
+      except
+        // As a window would swallow a message it can't handle
+      end;
+    end;
     Exit(0);
   end;
   Result := DefWindowProc(Wnd, Msg, WParam, LParam);
@@ -172,6 +206,9 @@ type
     procedure Post(Wnd: HWND; Msg: UINT; WParam: WPARAM; LParam: LPARAM);
     // Takes effect when the messages posted before it have been processed
     procedure KeyState(Key: Word; Down: Boolean);
+    // Calls Call(Msg, Point) when the messages posted before it have been
+    // processed
+    procedure MouseCall(const Call: TProc<UINT, TPoint>; Msg: UINT; const Point: TPoint);
   end;
 
 procedure TPoster.Post(Wnd: HWND; Msg: UINT; WParam: WPARAM; LParam: LPARAM);
@@ -185,6 +222,23 @@ procedure TPoster.KeyState(Key: Word; Down: Boolean);
 begin
   if not PostMessage(StateWindow, WM_DELPHISPY_KEYSTATE, Key, Ord(Down)) then
     RaiseLastOSError;
+end;
+
+procedure TPoster.MouseCall(const Call: TProc<UINT, TPoint>; Msg: UINT; const Point: TPoint);
+var
+  Step: TMouseCallStep;
+begin
+  Step.Call := Call;
+  Step.Msg := Msg;
+  Step.Point := Point;
+  Inc(NextMouseCallId);
+  MouseCallSteps.Add(NextMouseCallId, Step);
+  if not PostMessage(StateWindow, WM_DELPHISPY_MOUSECALL, NextMouseCallId, 0) then
+  begin
+    MouseCallSteps.Remove(NextMouseCallId);
+    RaiseLastOSError;
+  end;
+  Inc(Count);
 end;
 
 function PointParam(const P: TPoint): LPARAM;
@@ -202,11 +256,22 @@ begin
   Winapi.Windows.ScreenToClient(Wnd, Result);
 end;
 
-procedure PostClick(var Poster: TPoster; Wnd: HWND; const ScreenPt: TPoint; const Button: string);
+procedure PostClick(var Poster: TPoster; Wnd: HWND; const ScreenPt: TPoint; const Button: string;
+  const MouseCall: TProc<UINT, TPoint>);
 var
   P: LPARAM;
+  Pt: TPoint;
   Down, Up, Dbl, Flag: UINT;
   Key: Word;
+
+  procedure Send(Msg: UINT; WParam: WPARAM);
+  begin
+    if Assigned(MouseCall) then
+      Poster.MouseCall(MouseCall, Msg, Pt)
+    else
+      Poster.Post(Wnd, Msg, WParam, P);
+  end;
+
 begin
   if SameText(Button, 'left') or SameText(Button, 'double') or (Button = '') then
   begin
@@ -223,18 +288,19 @@ begin
   else
     raise EArgumentException.CreateFmt('Unknown "click": "%s"; use "left", "right", "middle" or "double".',
       [Button]);
-  P := PointParam(ClientPoint(Wnd, ScreenPt));
-  Poster.Post(Wnd, WM_MOUSEMOVE, 0, P);
+  Pt := ClientPoint(Wnd, ScreenPt);
+  P := PointParam(Pt);
+  Send(WM_MOUSEMOVE, 0);
   Poster.KeyState(Key, True);
-  Poster.Post(Wnd, Down, Flag, P);
+  Send(Down, Flag);
   Poster.KeyState(Key, False);
-  Poster.Post(Wnd, Up, 0, P);
+  Send(Up, 0);
   if SameText(Button, 'double') then
   begin
     Poster.KeyState(Key, True);
-    Poster.Post(Wnd, Dbl, Flag, P);
+    Send(Dbl, Flag);
     Poster.KeyState(Key, False);
-    Poster.Post(Wnd, Up, 0, P);
+    Send(Up, 0);
   end;
 end;
 
@@ -455,7 +521,7 @@ begin
       ScreenPt := Target.Center;
       if Request.GetValue('x') <> nil then
         ScreenPt := Point(Request.GetValue<Integer>('x'), Request.GetValue<Integer>('y', ScreenPt.Y));
-      PostClick(Poster, Target.MouseWnd, ScreenPt, Click);
+      PostClick(Poster, Target.MouseWnd, ScreenPt, Click, Target.MouseCall);
     end
     else
     begin
@@ -518,6 +584,7 @@ begin
 end;
 
 initialization
+  MouseCallSteps := TDictionary<NativeUInt, TMouseCallStep>.Create;
 finalization
   Finalized := True;
   if StateWindow <> 0 then
@@ -525,4 +592,5 @@ finalization
     SetWindowLongPtr(StateWindow, GWLP_WNDPROC, LONG_PTR(@DefWindowProc));
     DestroyWindow(StateWindow);
   end;
+  MouseCallSteps.Free;
 end.

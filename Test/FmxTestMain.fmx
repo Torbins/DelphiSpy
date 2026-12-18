@@ -2,7 +2,7 @@ object frmFmxTest: TfrmFmxTest
   Left = 200
   Top = 200
   Caption = 'DelphiSpy FMX Test'
-  ClientHeight = 320
+  ClientHeight = 580
   ClientWidth = 460
   Position = Designed
   OnCreate = FormCreate

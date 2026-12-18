@@ -1,0 +1,74 @@
+{
+  "description": "FireMonkey grids (TGrid, TStringGrid): the column headers (TGridColumnHeader), the visible rows (TGridRow, named Row<n>) and their cells (TGridCell, named by their column's Name, else its Header, with Row, Column and Value). CellRect is in the coordinates of the grid's scrolling content (TStyledGrid.FContent), which LocalToAbsolute and the grid's AbsoluteToLocal map to the grid's; values come from Model.GetValue, as the grid paints them. See Inspector\\DelphiSpy.Adapters.pas.",
+  "adapters": [
+    {
+      "class": "TCustomGrid",
+      "vars": {
+        "P": "If(IsKindOf(Presentation, 'TStyledGrid'), Presentation, nil)",
+        "Content": "If(IsKindOf(Presentation, 'TStyledGrid'), Presentation.FContent, nil)"
+      },
+      "elements": [
+        {
+          "items": "If(Assigned(P), Range(Min(P.HeaderItemCount, ColumnCount)), nil)",
+          "let": {
+            "Item": "P.HeaderItem[Self]",
+            "A": "Item.AbsoluteRect",
+            "TL": "Host.AbsoluteToLocal(PointF(A.Left, A.Top))",
+            "BR": "Host.AbsoluteToLocal(PointF(A.Right, A.Bottom))"
+          },
+          "where": "Host.Columns[Self].Visible",
+          "key": "Self",
+          "object": "Host.Columns[Self]",
+          "name": "If(Object.Name <> '', Object.Name, Object.Header)",
+          "class": "'TGridColumnHeader'",
+          "text": "Item.Text",
+          "bounds": "Rect(TL.X, TL.Y, BR.X, BR.Y)",
+          "properties": {
+            "Column": "Object.Header"
+          },
+          "identity": ["Column"]
+        },
+        {
+          "items": "If(Assigned(Content) and (RowCount > 0) and (ColumnCount > 0), Range(TopRow, Min(BottomRow, RowCount - 1) + 1), nil)",
+          "let": {
+            "R": "Host.CellRect(0, Self)",
+            "TL": "Host.AbsoluteToLocal(Content.LocalToAbsolute(PointF(0, R.Top)))",
+            "BR": "Host.AbsoluteToLocal(Content.LocalToAbsolute(PointF(0, R.Bottom)))"
+          },
+          "key": "Self",
+          "name": "'Row' + Str(Self)",
+          "class": "'TGridRow'",
+          "text": "''",
+          "bounds": "Rect(0, TL.Y, Host.Width, BR.Y)",
+          "properties": {
+            "Row": "Self",
+            "Selected": "Self = Host.Selected"
+          },
+          "identity": ["Row"],
+          "elements": {
+            "items": "Filter(Range(Host.LeftColumn, Host.RightColumn + 1), Host.Columns[Self].Visible)",
+            "let": {
+              "Column": "Host.Columns[Self]",
+              "R": "Host.CellRect(Self, Parent)",
+              "TL": "Host.AbsoluteToLocal(Content.LocalToAbsolute(PointF(R.Left, R.Top)))",
+              "BR": "Host.AbsoluteToLocal(Content.LocalToAbsolute(PointF(R.Right, R.Bottom)))"
+            },
+            "key": "Self",
+            "object": "Column",
+            "name": "If(Column.Name <> '', Column.Name, Column.Header)",
+            "class": "'TGridCell'",
+            "text": "Str(Host.Model.GetValue(Self, Parent, False))",
+            "bounds": "Rect(TL.X, TL.Y, BR.X, BR.Y)",
+            "properties": {
+              "Row": "Parent",
+              "Column": "Column.Header",
+              "Value": "Host.Model.GetValue(Self, Parent, False)",
+              "Selected": "(Parent = Host.Row) and (Self = Host.Col)"
+            },
+            "identity": ["Row", "Column"]
+          }
+        }
+      ]
+    }
+  ]
+}

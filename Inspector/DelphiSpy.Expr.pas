@@ -21,8 +21,8 @@ unit DelphiSpy.Expr;
   one of them is a text ('ivAlways' for an enumeration), objects by identity.
   Fields of any visibility can be read, as RTTI lists them.
 
-  Functions: Point(x, y), Rect(l, t, r, b), OffsetRect(r, dx, dy),
-  Assigned(x), If(c, a, b), IsKindOf(obj, 'TClassName') (by class name,
+  Functions: Point(x, y), PointF(x, y), Rect(l, t, r, b), OffsetRect(r, dx, dy),
+  Assigned(x), If(c, a, b), Min(a, b), Max(a, b), IsKindOf(obj, 'TClassName') (by class name,
   ancestors too), Count(list), Str(x), FormatDateTime('yyyy-mm-dd hh:nn', d)
   (dates in a form that doesn't depend on the target's locale).
 
@@ -36,7 +36,8 @@ unit DelphiSpy.Expr;
   WithProp(obj, 'Prop', value, e) sets obj's property Prop to value,
   evaluates e, and sets Prop back: for state that controls what a getter
   returns (a data link's ActiveRecord, as grids switch it to paint each
-  row). Variants are read as the values they hold.
+  row). Variants, and TValues that hold TValues (FMX's TGridModel.GetValue),
+  are read as the values they hold.
 
   Methods run the target's own code; Free, Destroy, constructors and
   methods with var or out parameters are refused. }
@@ -231,7 +232,15 @@ end;
 function Normalize(const V: TValue): TValue;
 var
   Vr: Variant;
+  Inner: TValue;
 begin
+  // A TValue that holds a TValue; by name and size, for the TValue type of a
+  // target without runtime packages
+  if (V.Kind = tkRecord) and SameText(GetTypeName(V.TypeInfo), 'TValue') and (V.DataSize = SizeOf(TValue)) then
+  begin
+    V.ExtractRawData(@Inner);
+    Exit(Normalize(Inner));
+  end;
   if V.Kind <> tkVariant then
     Exit(V);
   Vr := V.AsVariant;
@@ -894,6 +903,37 @@ begin
       function(Scope: TExprScope): TValue
       begin
         Result := TValue.From<TPoint>(Point(ValueToInt(Args[0](Scope)), ValueToInt(Args[1](Scope))));
+      end;
+  end
+  else if SameText(Name, 'Min') or SameText(Name, 'Max') then
+  begin
+    CheckArgCount(Name, Args, 2);
+    Result :=
+      function(Scope: TExprScope): TValue
+      var
+        A, B: TValue;
+      begin
+        A := Args[0](Scope);
+        B := Args[1](Scope);
+        if (CompareOrdered(A, B) <= 0) = SameText(Name, 'Min') then
+          Result := A
+        else
+          Result := B;
+      end;
+  end
+  else if SameText(Name, 'PointF') then
+  begin
+    CheckArgCount(Name, Args, 2);
+    Result :=
+      function(Scope: TExprScope): TValue
+      var
+        X, Y: TValue;
+      begin
+        X := Args[0](Scope);
+        Y := Args[1](Scope);
+        if not IsNumber(X) or not IsNumber(Y) then
+          raise EExprError.Create('PointF() takes two numbers.');
+        Result := TValue.From<TPointF>(TPointF.Create(NumberOf(X), NumberOf(Y)));
       end;
   end
   else if SameText(Name, 'Rect') then

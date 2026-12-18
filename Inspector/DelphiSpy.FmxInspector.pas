@@ -55,7 +55,7 @@ function RequestReply(Wnd: HWND; const Request: string): string;
 implementation
 
 uses
-  System.Types, System.SysUtils, System.Classes, System.TypInfo, System.Rtti, System.UITypes,
+  Winapi.Messages, System.Types, System.SysUtils, System.Classes, System.TypInfo, System.Rtti, System.UITypes,
   System.UIConsts, System.JSON, System.Generics.Collections,
   DelphiSpy.Properties, DelphiSpy.Members, DelphiSpy.Target, DelphiSpy.MemoryManager, DelphiSpy.Report,
   DelphiSpy.RttiAccess, DelphiSpy.ControlPath, DelphiSpy.IdleWait, DelphiSpy.Input,
@@ -783,9 +783,10 @@ function BuildReport(Wnd: HWND; const ScreenPt: TPoint): string;
 var
   Mapping: TDpiMapping;
   FormWnd: HWND;
-  Form, Obj: TObject;
+  Form, Obj, Host: TObject;
   Element: TVirtualElement;
   FormPt, Local: TPointF;
+  Depth: Integer;
   Report: TJSONObject;
 begin
   RefreshAdapters;
@@ -799,11 +800,20 @@ begin
   FormPt := ScreenToForm(FormWnd, FormScale(Form, FormWnd), Mapping.ToLogical(ScreenPt));
   Obj := ControlAt(Form, FormPt);
 
-  // The part of the control that an adapter knows
-  if HasElements(Obj) then
+  // The part of a control that an adapter knows: of the control at the point,
+  // or of the nearest parent that an adapter gives elements (the controls in a
+  // grid's content, such as its columns, belong to the grid's cells)
+  Host := Obj;
+  Depth := 0;
+  while (Host <> nil) and (Host <> Form) and not HasElements(Host) and (Depth < MaxTreeDepth) do
   begin
-    Local := PointCall(Obj, 'AbsoluteToLocal', FormPt);
-    Element := ElementAt(Obj, Point(Trunc(Local.X), Trunc(Local.Y)));
+    Host := NodeParent(Host);
+    Inc(Depth);
+  end;
+  if (Host <> nil) and HasElements(Host) then
+  begin
+    Local := PointCall(Host, 'AbsoluteToLocal', FormPt);
+    Element := ElementAt(Host, Point(Trunc(Local.X), Trunc(Local.Y)));
     if Element <> nil then
       Obj := Element;
   end;
@@ -817,6 +827,92 @@ begin
     Report.Free;
   end;
 end;
+
+{$IF CompilerVersion < 35}
+// Calls the form's MouseMove, MouseDown or MouseUp for a mouse message, at a
+// point in the form window's client coordinates: FireMonkey of Delphi 10.4
+// takes the point of mouse messages from the cursor, so posted messages would
+// click where the cursor is. The arguments are made with the parameters'
+// types, the target's own (TMouseButton, TShiftState).
+procedure CallFormMouse(Form: TObject; FormWnd: HWND; Msg: UINT; const Pt: TPoint);
+const
+  // TShiftState: ssShift, ssAlt, ssCtrl, ssLeft, ssRight, ssMiddle, ssDouble
+  ssLeft = 3;
+  ssDouble = 6;
+var
+  Name: string;
+  Button, Shift: Int64;
+  Scale: Double;
+  Coords: array[0..1] of Single;
+  T: TRttiType;
+  M, Found: TRttiMethod;
+  Params: TArray<TRttiParameter>;
+  Args: TArray<TValue>;
+  I, Floats: Integer;
+  Data: Int64;
+begin
+  Button := 0;
+  Shift := 0;
+  case Msg of
+    WM_MOUSEMOVE:
+      Name := 'MouseMove';
+    WM_LBUTTONDOWN, WM_RBUTTONDOWN, WM_MBUTTONDOWN, WM_LBUTTONDBLCLK:
+      Name := 'MouseDown';
+    WM_LBUTTONUP, WM_RBUTTONUP, WM_MBUTTONUP:
+      Name := 'MouseUp';
+  else
+    Exit;
+  end;
+  case Msg of
+    WM_RBUTTONDOWN, WM_RBUTTONUP:
+      Button := 1;
+    WM_MBUTTONDOWN, WM_MBUTTONUP:
+      Button := 2;
+  end;
+  if Name = 'MouseDown' then
+    Shift := Int64(1) shl (ssLeft + Button);
+  if Msg = WM_LBUTTONDBLCLK then
+    Shift := Shift or (Int64(1) shl ssDouble);
+  Scale := FormScale(Form, FormWnd);
+  Coords[0] := Pt.X / Scale;
+  Coords[1] := Pt.Y / Scale;
+  T := Context.GetType(Form.ClassType);
+  Found := nil;
+  for M in T.GetMethods(Name) do
+  begin
+    Found := M;
+    Break;
+  end;
+  if Found = nil then
+    Exit;
+  Params := Found.GetParameters;
+  SetLength(Args, Length(Params));
+  Floats := 0;
+  for I := 0 to High(Params) do
+  begin
+    case Params[I].ParamType.TypeKind of
+      tkEnumeration:
+        // MouseUp's DoClick, else the button
+        if SameText(Params[I].ParamType.Name, 'Boolean') then
+          Data := 1
+        else
+          Data := Button;
+      tkSet:
+        Data := Shift;
+      tkFloat:
+        begin
+          TValue.Make(@Coords[Floats], Params[I].ParamType.Handle, Args[I]);
+          Inc(Floats);
+          Continue;
+        end;
+    else
+      Exit;
+    end;
+    TValue.Make(@Data, Params[I].ParamType.Handle, Args[I]);
+  end;
+  Found.Invoke(Form, Args);
+end;
+{$IFEND}
 
 // For op "input" (DelphiSpy.Input): FireMonkey controls have no windows, the
 // form's window gets the input and passes it on
@@ -852,6 +948,14 @@ begin
         Result := FormWnd;
     end;
   Result.App := ApplicationOf(FmxTree.Forms());
+{$IF CompilerVersion < 35}
+  if (Form <> nil) and (FormWnd <> 0) then
+    Result.MouseCall :=
+      procedure(Msg: UINT; Pt: TPoint)
+      begin
+        CallFormMouse(Form, FormWnd, Msg, Pt);
+      end;
+{$IFEND}
 end;
 
 // An element gets the mouse at its center, through its form's window

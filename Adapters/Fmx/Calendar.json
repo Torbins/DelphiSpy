@@ -1,0 +1,48 @@
+{
+  "description": "FireMonkey TCalendar: the days of its month view (TCalendarDay, named Day<yyyymmdd>, with Date, Selected, InMonth) and its navigation buttons (Prev, Next, Today). The days are list box items (TDayItem) of the calendar's styled presentation (TStyledCalendar); their bounds are mapped from the form to the calendar with AbsoluteToLocal. See Inspector\\DelphiSpy.Adapters.pas.",
+  "adapters": [
+    {
+      "class": "TCalendar",
+      "vars": {
+        "P": "If(IsKindOf(Presentation, 'TStyledCalendar'), Presentation, nil)"
+      },
+      "elements": [
+        {
+          "items": "If(Assigned(P), Map(Range(P.Days.Count), P.Days.ListItems[Self]), nil)",
+          "let": {
+            "A": "AbsoluteRect",
+            "TL": "Host.AbsoluteToLocal(PointF(A.Left, A.Top))",
+            "BR": "Host.AbsoluteToLocal(PointF(A.Right, A.Bottom))"
+          },
+          "key": "FormatDateTime('yyyymmdd', Date)",
+          "name": "'Day' + FormatDateTime('yyyymmdd', Date)",
+          "class": "'TCalendarDay'",
+          "text": "Text",
+          "bounds": "Rect(TL.X, TL.Y, BR.X, BR.Y)",
+          "properties": {
+            "Date": "FormatDateTime('yyyy-mm-dd', Date)",
+            "Selected": "IsSelected",
+            "InMonth": "FormatDateTime('yyyymm', Date) = FormatDateTime('yyyymm', P.Days.ListItems[15].Date)"
+          },
+          "identity": ["Date"]
+        },
+        {
+          "items": "If(Assigned(P), Range(3), nil)",
+          "let": {
+            "Button": "If(Self = 0, P.Prev, If(Self = 1, P.Next, P.Today))",
+            "A": "Button.AbsoluteRect",
+            "TL": "Host.AbsoluteToLocal(PointF(A.Left, A.Top))",
+            "BR": "Host.AbsoluteToLocal(PointF(A.Right, A.Bottom))"
+          },
+          "where": "Assigned(Button)",
+          "key": "Self",
+          "object": "Button",
+          "name": "If(Self = 0, 'Prev', If(Self = 1, 'Next', 'Today'))",
+          "class": "'TCalendarButton'",
+          "text": "Button.Text",
+          "bounds": "Rect(TL.X, TL.Y, BR.X, BR.Y)"
+        }
+      ]
+    }
+  ]
+}

@@ -769,6 +769,49 @@ foreach ($v in $fmxVariants) {
         $ev = FmxRequest $a $form @{ op = 'eval'; address = $q.control.address; expression = "Str(Self) + ' ' + Host.Name" }
         Check 'FMX eval on an element' $ev.value '3 rctColor'
 
+        # The FMX adapters of bin\Adapters\Fmx: a calendar's days and buttons
+        $cal = FmxRequest $a $form @{ op = 'get'; path = '//calDate' }
+        Check 'calendar no errors' @($cal.adapterErrors).Where({ $_ }).Count 0
+        Check 'calendar days' @($cal.control.children | Where-Object className -eq 'TCalendarDay').Count 42
+        Check 'calendar buttons' (($cal.control.children | Where-Object className -eq 'TCalendarButton' | ForEach-Object name) -join ',') 'Prev,Next,Today'
+        $day = FmxRequest $a $form @{ op = 'get'; path = "//calDate/TCalendarDay[@Date='2024-05-15']" }
+        Check 'calendar day' $day.control.name 'Day20240515'
+        Check 'calendar day selected' (Prop $day 'Selected').value 'True'
+        Check 'calendar day text' $day.control.text '15'
+        $p = PickCenter $a $form (FmxRequest $a $form @{ op = 'get'; path = '//calDate/Day20240520' })
+        Check 'calendar picked day' $p.control.name 'Day20240520'
+        $i = FmxRequest $a $form @{ op = 'input'; path = '//calDate/Day20240520'; click = 'left' }
+        Check 'calendar day click' $i.ok $true
+        $ev = FmxRequest $a $form @{ op = 'eval'; path = '//calDate'; expression = "FormatDateTime('yyyy-mm-dd', Date)" }
+        Check 'calendar date after click' $ev.value '2024-05-20'
+        [void](FmxRequest $a $form @{ op = 'input'; path = '//calDate/Next'; click = 'left' })
+        $ev = FmxRequest $a $form @{ op = 'eval'; path = '//calDate'; expression = "FormatDateTime('yyyy-mm', Date)" }
+        Check 'calendar after Next' $ev.value '2024-06'
+
+        # A string grid's headers, rows and cells
+        $sg = FmxRequest $a $form @{ op = 'get'; path = '//sgCells' }
+        Check 'FMX grid no errors' @($sg.adapterErrors).Where({ $_ }).Count 0
+        Check 'FMX grid headers' (($sg.control.children | Where-Object className -eq 'TGridColumnHeader' | ForEach-Object text) -join ',') 'Name,City,Code'
+        Check 'FMX grid rows' (($sg.control.children | Where-Object className -eq 'TGridRow' | ForEach-Object name) -join ',') 'Row0,Row1,Row2'
+        $cell = FmxRequest $a $form @{ op = 'get'; path = '//sgCells/Row1/City' }
+        Check 'FMX grid cell text' $cell.control.text 'Rome'
+        Check 'FMX grid cell path' (@($cell.control.paths | Where-Object kind -eq 'element')[0].path) "/frmFmxTest//TGridCell[@Row='1' and @Column='City']"
+        $p = PickCenter $a $form $cell
+        Check 'FMX grid picked cell' $p.control.text 'Rome'
+        $i = FmxRequest $a $form @{ op = 'input'; path = "//TGridCell[@Row='2' and @Column='Code']"; click = 'left' }
+        Check 'FMX grid cell click' $i.ok $true
+        $ev = FmxRequest $a $form @{ op = 'eval'; path = '//sgCells'; expression = "Str(Row) + ',' + Str(Col)" }
+        Check 'FMX grid clicked cell' $ev.value '2,2'
+        $val = FmxRequest $a $form @{ op = 'value'; path = "//TGridCell[@Row='2' and @Column='Code']"; property = 'Value' }
+        Check 'FMX grid cell value' $val.value 'C3'
+
+        # A click lands where it is sent, wherever the cursor is (FireMonkey of
+        # Delphi 10.4 reads the cursor: its inspector calls the form's mouse methods)
+        $t = (FmxRequest $a $form @{ op = 'eval'; address = $fa; expression = 'Tag' }).value
+        [void](FmxRequest $a $form @{ op = 'input'; path = '//btnOk'; click = 'left' })
+        $t2 = (FmxRequest $a $form @{ op = 'eval'; address = $fa; expression = 'Tag' }).value
+        Check 'FMX click lands once' ([int]$t2 - [int]$t) 1
+
         if ($v.Memory -eq 'shared by the target') {
             # The inspector must finalize itself before the exe frees the memory manager it
             # shares: when the last window closes. A minimized FMX application hides its form,
