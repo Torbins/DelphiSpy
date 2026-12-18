@@ -479,6 +479,8 @@ foreach ($v in $variants) {
             Check 'cell value op' $val.value 'City'
             $ev = Request $v.Arch $sg @{ op = 'eval'; expression = "Cells[1, 2] + '/' + Str(Sum(Range(4), Self))" }
             Check 'eval op' $ev.value 'Rome/6'
+            $ev = Request $v.Arch $sg @{ op = 'eval'; expression = "Str(7 div 2) + Str(7 mod 2) + ' ' + Str(OffsetRect(Rect(1, 2, 3, 4), 10, 20)) + ' ' + FormatDateTime('yyyy-mm-dd', 2)" }
+            Check 'eval functions' $ev.value '31 (11, 22, 13, 24) 1900-01-01'
             $ev = Request $v.Arch $cell @{ op = 'eval'; expression = "Str(Parent) + ':' + Str(Self)" }
             Check 'eval on an element' $ev.value '2:1'
             # Picked at its center: rows by hitTest, cells by bounds

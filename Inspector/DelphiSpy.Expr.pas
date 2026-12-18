@@ -11,7 +11,7 @@ unit DelphiSpy.Expr;
     ItemAtPos(Point)                a public method; arguments are converted
                                     to the parameters' types
     Control <> nil and not Hidden   = <> < > <= >=, and, or, not
-    Left + 2, 'x' + Name            + - * on numbers, + on texts
+    Left + 2, 'x' + Name            + - * div mod on numbers, + on texts
     'text', "text", 12, 1.5, true, false, nil
     ClassName                       the class name of an object
 
@@ -21,9 +21,10 @@ unit DelphiSpy.Expr;
   one of them is a text ('ivAlways' for an enumeration), objects by identity.
   Fields of any visibility can be read, as RTTI lists them.
 
-  Functions: Point(x, y), Rect(l, t, r, b), Assigned(x), If(c, a, b),
-  IsKindOf(obj, 'TClassName') (by class name, ancestors too), Count(list),
-  Str(x).
+  Functions: Point(x, y), Rect(l, t, r, b), OffsetRect(r, dx, dy),
+  Assigned(x), If(c, a, b), IsKindOf(obj, 'TClassName') (by class name,
+  ancestors too), Count(list), Str(x), FormatDateTime('yyyy-mm-dd hh:nn', d)
+  (dates in a form that doesn't depend on the target's locale).
 
   Lists (a TCollection, an object with Count and a default indexed
   property, an array): Range(n) and Range(from, to) are the numbers from..to-1;
@@ -646,6 +647,15 @@ begin
     Exit(ValueToText(L) + ValueToText(R));
   if not (L.Kind in [tkInteger, tkInt64, tkFloat]) or not (R.Kind in [tkInteger, tkInt64, tkFloat]) then
     raise EExprError.CreateFmt('%s %s %s: numbers expected.', [DescribeValue(L), Op, DescribeValue(R)]);
+  if (Op = 'div') or (Op = 'mod') then
+  begin
+    if ValueToInt(R) = 0 then
+      raise EExprError.CreateFmt('%s %s 0: division by zero.', [DescribeValue(L), Op]);
+    if Op = 'div' then
+      Exit(TValue.From<Int64>(ValueToInt(L) div ValueToInt(R)))
+    else
+      Exit(TValue.From<Int64>(ValueToInt(L) mod ValueToInt(R)));
+  end;
   if (L.Kind <> tkFloat) and (R.Kind <> tkFloat) then
   begin
     if Op = '+' then
@@ -894,6 +904,41 @@ begin
       begin
         Result := TValue.From<TRect>(Rect(ValueToInt(Args[0](Scope)), ValueToInt(Args[1](Scope)),
           ValueToInt(Args[2](Scope)), ValueToInt(Args[3](Scope))));
+      end;
+  end
+  else if SameText(Name, 'OffsetRect') then
+  begin
+    CheckArgCount(Name, Args, 3);
+    Result :=
+      function(Scope: TExprScope): TValue
+      var
+        R: TRect;
+      begin
+        if not ValueToRect(Args[0](Scope), R) then
+          Exit(TValue.Empty);
+        R.Offset(ValueToInt(Args[1](Scope)), ValueToInt(Args[2](Scope)));
+        Result := TValue.From<TRect>(R);
+      end;
+  end
+  else if SameText(Name, 'FormatDateTime') then
+  begin
+    CheckArgCount(Name, Args, 2);
+    Result :=
+      function(Scope: TExprScope): TValue
+      var
+        V: TValue;
+        D: TDateTime;
+      begin
+        V := Args[1](Scope);
+        if ValueIsNil(V) then
+          Exit('');
+        if V.Kind = tkFloat then
+          D := V.AsExtended
+        else if IsText(V) then
+          D := StrToDateTime(V.AsString)
+        else
+          D := ValueToInt(V);
+        Result := FormatDateTime(ValueToText(Args[0](Scope)), D, TFormatSettings.Invariant);
       end;
   end
   else if SameText(Name, 'Assigned') then
@@ -1224,12 +1269,15 @@ begin
 end;
 
 function TParser.ParseMul: TEval;
+var
+  Op: string;
 begin
   Result := ParseUnary();
-  while IsSymbol('*') do
+  while IsSymbol('*') or IsKeyword('div') or IsKeyword('mod') do
   begin
+    Op := LowerCase(FToken);
     Next;
-    Result := MakeArith('*', Result, ParseUnary());
+    Result := MakeArith(Op, Result, ParseUnary());
   end;
 end;
 

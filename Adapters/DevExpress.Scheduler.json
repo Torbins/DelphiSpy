@@ -1,0 +1,111 @@
+{
+  "description": "DevExpress ExpressScheduler (TcxScheduler): the events, time slots, day and resource headers of the current view (day, week, month and the other resource views), and the months and days of the date navigator. The views and the navigator are sub-controls without windows, whose view infos are protected (read through FViewInfo) and measured from the sub-control's corner. Dates in names and properties are yyyy-mm-dd hh:nn, whatever the locale. See Inspector\\DelphiSpy.Adapters.pas.",
+  "adapters": [
+    {
+      "class": "TcxCustomScheduler",
+      "vars": {
+        "VI": "CurrentView.FViewInfo",
+        "IsResourceView": "IsKindOf(CurrentView.FViewInfo, 'TcxSchedulerCustomResourceViewViewInfo')",
+        "VX": "CurrentView.Bounds.Left",
+        "VY": "CurrentView.Bounds.Top",
+        "NX": "DateNavigator.Bounds.Left",
+        "NY": "DateNavigator.Bounds.Top"
+      },
+      "elements": [
+        {
+          "items": "If(IsResourceView, VI.EventCells, nil)",
+          "where": "Visible and not Hidden",
+          "key": "Str(Event.ID) + '@' + FormatDateTime('yyyymmddhhnn', ContentStart)",
+          "object": "Event",
+          "name": "'Event' + Str(Event.ID)",
+          "class": "'TcxSchedulerEvent'",
+          "text": "Event.Caption",
+          "bounds": "OffsetRect(Bounds, VX, VY)",
+          "properties": {
+            "Caption": "Event.Caption",
+            "Start": "FormatDateTime('yyyy-mm-dd hh:nn', Event.Start)",
+            "Finish": "FormatDateTime('yyyy-mm-dd hh:nn', Event.Finish)",
+            "Resource": "ResourceItem.Name",
+            "Location": "Event.Location",
+            "Selected": "Selected"
+          },
+          "identity": ["Caption", "Start", "Resource"]
+        },
+        {
+          "items": "If(IsResourceView, VI.ContentCells, nil)",
+          "where": "Visible",
+          "key": "FormatDateTime('yyyymmddhhnn', TimeStart) + '@' + Resource.Caption",
+          "name": "''",
+          "class": "'TcxSchedulerTimeSlot'",
+          "text": "FormatDateTime('yyyy-mm-dd hh:nn', TimeStart)",
+          "bounds": "OffsetRect(Bounds, VX, VY)",
+          "properties": {
+            "Start": "FormatDateTime('yyyy-mm-dd hh:nn', TimeStart)",
+            "Finish": "FormatDateTime('yyyy-mm-dd hh:nn', TimeFinish)",
+            "Resource": "Resource.Caption",
+            "Selected": "Selected"
+          },
+          "identity": ["Start", "Resource"]
+        },
+        {
+          "items": "If(IsResourceView, VI.DayHeaderCells, nil)",
+          "where": "Visible",
+          "key": "FormatDateTime('yyyymmdd', DateTime) + '@' + Resource.Caption",
+          "name": "''",
+          "class": "'TcxSchedulerDayHeader'",
+          "text": "DisplayText",
+          "bounds": "OffsetRect(Bounds, VX, VY)",
+          "properties": {
+            "Date": "FormatDateTime('yyyy-mm-dd', DateTime)",
+            "Resource": "Resource.Caption"
+          },
+          "identity": ["Date", "Resource"]
+        },
+        {
+          "items": "If(IsResourceView, VI.ResourceHeaderCells, nil)",
+          "where": "Visible",
+          "key": "DisplayText",
+          "name": "''",
+          "class": "'TcxSchedulerResourceHeader'",
+          "text": "DisplayText",
+          "bounds": "OffsetRect(Bounds, VX, VY)",
+          "properties": {
+            "Resource": "DisplayText"
+          },
+          "identity": ["Resource"]
+        },
+        {
+          "vars": {
+            "NVI": "DateNavigator.FViewInfo",
+            "Cols": "DateNavigator.FViewInfo.FColCount"
+          },
+          "items": "If(DateNavigator.Visible, Map(Range(NVI.FColCount * NVI.FRowCount), NVI.MonthViewInfo[Self mod Cols, Self div Cols]), nil)",
+          "key": "Str(Year) + '-' + Str(Month)",
+          "name": "'Month' + FormatDateTime('yyyymm', Content.Days[15].Date)",
+          "class": "'TcxSchedulerNavigatorMonth'",
+          "text": "Header.Text",
+          "bounds": "OffsetRect(Bounds, NX, NY)",
+          "properties": {
+            "Month": "FormatDateTime('yyyy-mm', Content.Days[15].Date)"
+          },
+          "identity": ["Month"],
+          "elements": {
+            "items": "Map(Range(Parent.Content.DayCount), Parent.Content.Days[Self])",
+            "where": "not Grayed",
+            "key": "FormatDateTime('yyyymmdd', Date)",
+            "name": "'Day' + FormatDateTime('yyyymmdd', Date)",
+            "class": "'TcxSchedulerNavigatorDay'",
+            "text": "Text",
+            "bounds": "OffsetRect(Bounds, NX, NY)",
+            "properties": {
+              "Date": "FormatDateTime('yyyy-mm-dd', Date)",
+              "Selected": "Selected",
+              "Holiday": "Holiday"
+            },
+            "identity": ["Date"]
+          }
+        }
+      ]
+    }
+  ]
+}
