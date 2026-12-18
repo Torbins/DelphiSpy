@@ -5,10 +5,12 @@ unit DelphiSpy.Adapters;
   expressions (DelphiSpy.Expr) are evaluated through RTTI in the target.
   Runs inside the target, like DelphiSpy.Inspector. Knows no framework.
 
-  The files are Adapters\*.json in the inspector's folder or its parent
-  (bin\Adapters for bin\x86\DelphiSpyInspect280.dll), and in the folders that
-  the environment variable DELPHISPY_ADAPTERS lists. They are read again when
-  they change. A file holds {"adapters": [...]}; each adapter applies to the
+  VCL and FireMonkey have different controls, so each has a folder of its
+  own: the files are Adapters\Vcl\*.json or Adapters\Fmx\*.json
+  (AdapterFramework) in the inspector's folder or its parent
+  (bin\Adapters\Vcl for bin\x86\DelphiSpyInspect280.dll), and in the Vcl or Fmx
+  folders of those that the environment variable DELPHISPY_ADAPTERS lists.
+  They are read again when they change. A file holds {"adapters": [...]}; each adapter applies to the
   instances of the class named "class" and of its descendants:
 
     {
@@ -159,6 +161,11 @@ type
     constructor Create;
     destructor Destroy; override;
   end;
+
+var
+  // The framework whose adapters the inspector reads: Vcl or Fmx, the name
+  // of their folder. The inspector sets it.
+  AdapterFramework: string = 'Vcl';
 
 // Reads the adapter files again if they changed. Call it before each report
 // or request.
@@ -357,15 +364,17 @@ end;
 
 { Loading }
 
+// Adapters\Vcl or Adapters\Fmx next to the inspector and in its parent folder,
+// and the Vcl or Fmx folders of those in DELPHISPY_ADAPTERS
 function AdapterFolders: TArray<string>;
 var
   Dir, S: string;
 begin
   Dir := ExtractFilePath(GetModuleName(HInstance));
-  Result := [Dir + 'Adapters', ExpandFileName(Dir + '..\Adapters')];
+  Result := [Dir + 'Adapters\' + AdapterFramework, ExpandFileName(Dir + '..\Adapters\' + AdapterFramework)];
   for S in GetEnvironmentVariable('DELPHISPY_ADAPTERS').Split([';']) do
     if Trim(S) <> '' then
-      Result := Result + [Trim(S)];
+      Result := Result + [IncludeTrailingPathDelimiter(Trim(S)) + AdapterFramework];
 end;
 
 function ListFiles(out NewStamp: string): TArray<string>;

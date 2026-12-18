@@ -24,8 +24,12 @@ echo === Tool\DelphiSpyManifest.rc
 "%BDS22%\bin\brcc32.exe" -fo"%ROOT%Tool\DelphiSpyManifest.res" "%ROOT%Tool\DelphiSpyManifest.rc" >nul || goto :fail
 
 echo === Adapters
-if not exist "%BIN%\Adapters" mkdir "%BIN%\Adapters"
-copy /y "%ROOT%Adapters\*.json" "%BIN%\Adapters\" >nul || goto :fail
+rem VCL and FireMonkey adapters have folders of their own: bin\Adapters\Vcl, bin\Adapters\Fmx
+if exist "%BIN%\Adapters\*.json" del /q "%BIN%\Adapters\*.json"
+for %%F in (Vcl Fmx) do (
+  if not exist "%BIN%\Adapters\%%F" mkdir "%BIN%\Adapters\%%F"
+  if exist "%ROOT%Adapters\%%F\*.json" copy /y "%ROOT%Adapters\%%F\*.json" "%BIN%\Adapters\%%F\" >nul || goto :fail
+)
 
 call :dcc "%BDS22%" dcc32 Tool\DelphiSpy.dpr                   "%BIN%"     tool-x86     ""       || goto :fail
 call :dcc "%BDS22%" dcc32 Remote\DelphiSpyRemote.dpr           "%BIN%"     remote-x86   ""       || goto :fail

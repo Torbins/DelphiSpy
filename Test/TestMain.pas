@@ -72,7 +72,7 @@ begin
   tvItems.Items.Add(nil, 'Other');
   // Reading Picture.Bitmap would turn it into a bitmap
   imgIcon.Picture.Assign(Application.Icon);
-  // Cells for the grid adapter of the tests (Test\Adapters\TestStringGrid.json)
+  // Cells for the grid adapter of the tests (Test\Adapters\Vcl\TestStringGrid.json)
   sgCells.Rows[0].CommaText := 'Name,City,Code';
   sgCells.Rows[1].CommaText := 'Ann,Oslo,A1';
   sgCells.Rows[2].CommaText := 'Bob,Rome,B2';

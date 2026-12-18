@@ -869,4 +869,6 @@ begin
     SendReply(ReplyWnd, Json);
 end;
 
+initialization
+  AdapterFramework := 'Vcl';
 end.

@@ -9,7 +9,7 @@ param([string]$Only = '*')
 
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path $PSScriptRoot
-# The targets read the test adapters (Test\Adapters\TestListView.json) too
+# The targets read the test adapters (Test\Adapters\Vcl, Test\Adapters\Fmx) too
 $env:DELPHISPY_ADAPTERS = "$Root\Test\Adapters"
 
 Add-Type -TypeDefinition @'
@@ -429,7 +429,7 @@ foreach ($v in $variants) {
         $s = SetProp $v.Arch $r 'Items[1].Text' 'Changed node'
         Check 'set tree node Text' (SubProp $s 'Items[1].Text').value 'Changed node'
 
-        # Adapters (Test\Adapters\TestListView.json): the list view's items as
+        # Adapters (Test\Adapters\Vcl\TestListView.json): the list view's items as
         # virtual elements.
         $lv = Inspect $v.Arch (Child $form 'TListView' $null)
         Check 'no adapter errors' @($lv.adapterErrors).Where({ $_ }).Count 0
@@ -458,7 +458,7 @@ foreach ($v in $variants) {
         $lv = Request $v.Arch $lv @{ op = 'get' }
         Check 'clicked item selected' (SubProp $lv 'Items[1].Selected').value 'True'
 
-        # Nested elements (Test\Adapters\TestStringGrid.json): a string grid's
+        # Nested elements (Test\Adapters\Vcl\TestStringGrid.json): a string grid's
         # rows, and their cells
         $sg = Request $v.Arch $lv @{ op = 'get'; address = ''; path = '/frmTest//sgCells' }
         Check 'grid rows' (($sg.control.children | ForEach-Object name) -join ',') 'Row0,Row1,Row2'
@@ -749,7 +749,7 @@ foreach ($v in $fmxVariants) {
         $e = SetProp $a $s 'Fill.Color' 'NoSuchColor'
         CheckLike 'bad color error' $e.error '*is not a color*'
 
-        # Adapters (Test\Adapters\TestFmxRectangle.json): the rectangle's quarters
+        # Adapters (Test\Adapters\Fmx\TestFmxRectangle.json): the rectangle's quarters
         # as virtual elements, with bounds in its coordinates (dp)
         $c = FmxRequest $a $form @{ op = 'children'; address = $rc.control.address }
         Check 'FMX element names' (($c.children | Where-Object element | ForEach-Object name) -join ',') 'Quarter0,Quarter1,Quarter2,Quarter3'

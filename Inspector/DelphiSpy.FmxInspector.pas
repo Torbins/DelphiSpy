@@ -1238,4 +1238,5 @@ end;
 initialization
   RegisterNames;
   RegisterObjects;
+  AdapterFramework := 'Fmx';
 end.

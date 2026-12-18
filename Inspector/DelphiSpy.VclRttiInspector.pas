@@ -1038,4 +1038,6 @@ begin
   end;
 end;
 
+initialization
+  AdapterFramework := 'Vcl';
 end.
