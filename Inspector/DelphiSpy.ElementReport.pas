@@ -365,6 +365,8 @@ var
 begin
   Result := HostTarget;
   Result.Ctrl := E;
+  // The cell City, not TVirtualElement
+  Result.Name := Trim(E.ElementClass + ' ' + E.ElementName);
   Owner := E;
   while IsElement(Owner) do
   begin

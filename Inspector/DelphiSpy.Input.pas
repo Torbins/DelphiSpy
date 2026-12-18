@@ -43,6 +43,8 @@ type
   // What an inspector knows of the control to send input to
   TInputTarget = record
     Ctrl: TObject;
+    // How messages name the target; its class name if empty
+    Name: string;
     // Gets the mouse messages
     MouseWnd: HWND;
     // The control's center, in physical screen coordinates
@@ -482,6 +484,14 @@ end;
 
 { The request }
 
+function TargetName(const Target: TInputTarget): string;
+begin
+  if Target.Name <> '' then
+    Result := Target.Name
+  else
+    Result := Target.Ctrl.ClassName;
+end;
+
 function InputReply(const Target: TInputTarget; Request: TJSONObject): string;
 var
   Poster: TPoster;
@@ -505,10 +515,10 @@ begin
 
   if not Force and not Target.Visible then
     Exit(ErrorReport(Format('%s is not visible (or a parent isn''t), so it gets no input; "force": true sends ' +
-      'it anyway.', [Target.Ctrl.ClassName])));
+      'it anyway.', [TargetName(Target)])));
   if not Force and not Target.Enabled then
     Exit(ErrorReport(Format('%s is disabled (or a parent is), so it gets no input; "force": true sends it ' +
-      'anyway.', [Target.Ctrl.ClassName])));
+      'anyway.', [TargetName(Target)])));
 
   try
     CreateStateWindow;
@@ -517,7 +527,7 @@ begin
     begin
       Kind := 'click';
       if Target.MouseWnd = 0 then
-        Exit(ErrorReport(Format('%s has no window to send the mouse input to.', [Target.Ctrl.ClassName])));
+        Exit(ErrorReport(Format('%s has no window to send the mouse input to.', [TargetName(Target)])));
       ScreenPt := Target.Center;
       if Request.GetValue('x') <> nil then
         ScreenPt := Point(Request.GetValue<Integer>('x'), Request.GetValue<Integer>('y', ScreenPt.Y));
@@ -543,7 +553,7 @@ begin
         end;
       KeyWnd := Target.KeyWindow();
       if KeyWnd = 0 then
-        Exit(ErrorReport(Format('%s has no window to send the keys to.', [Target.Ctrl.ClassName])));
+        Exit(ErrorReport(Format('%s has no window to send the keys to.', [TargetName(Target)])));
       if HasText then
         PostText(Poster, KeyWnd, Text)
       else

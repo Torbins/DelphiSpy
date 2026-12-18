@@ -1,5 +1,5 @@
 {
-  "description": "VCL TDBGrid (TCustomDBGrid): the column titles, the visible data rows and their cells. TCustomGrid's CellRect is protected, so the cells' bounds come from MouseCoord (which measures the grid lines as drawn, scaled with the DPI), the columns' widths and the default row height; the texts of rows other than the current one are read with the data link's ActiveRecord switched to them, as the grid does to paint them. Rows are named Row<n> by their record's position in the dataset (RecNo - 1); cells by their column's FieldName, with the properties Row, Column (the title) and Value. See Inspector\\DelphiSpy.Adapters.pas.",
+  "description": "VCL TDBGrid (TCustomDBGrid): the column titles, the visible data rows and their cells, of all the columns: those scrolled out of view are listed too, with their text but without bounds. TCustomGrid's CellRect is protected, so the cells' bounds come from MouseCoord (which measures the grid lines as drawn, scaled with the DPI), the columns' widths and the default row height; the texts of rows other than the current one are read with the data link's ActiveRecord switched to them, as the grid does to paint them. Rows are named Row<n> by their record's position in the dataset (RecNo - 1); cells by their column's FieldName, with the properties Row, Column (the title) and Value. See Inspector\\DelphiSpy.Adapters.pas.",
   "adapters": [
     {
       "class": "TCustomDBGrid",
@@ -17,18 +17,19 @@
       },
       "elements": [
         {
-          "items": "If(FTitleOffset > 0, Range(LeftCol, IO + Cols.Count), nil)",
+          "items": "If(FTitleOffset > 0, Range(IO, IO + Cols.Count), nil)",
           "let": {
             "Column": "Cols[Self - IO]",
-            "Left": "X0 + Sum(Range(LeftCol, Self), Cols[Self - IO].Width + Line)"
+            "Left": "X0 + Sum(Range(LeftCol, Self), Cols[Self - IO].Width + Line)",
+            "OnScreen": "(Self >= LeftCol) and (Left < Host.ClientWidth)"
           },
-          "where": "Left < Host.ClientWidth",
           "key": "Column.Index",
           "object": "Column",
           "name": "Column.FieldName",
           "class": "'TDBGridTitle'",
           "text": "Column.Title.Caption",
-          "bounds": "Rect(Left, 0, Left + Column.Width, Top0 - Line)",
+          "visible": "OnScreen",
+          "bounds": "If(OnScreen, Rect(Left, 0, Left + Column.Width, Top0 - Line), nil)",
           "properties": {
             "Column": "Column.Title.Caption"
           },
@@ -55,18 +56,19 @@
               "Top": "Top0 + Parent * RowStep",
               "RecNo": "WithProp(Host.FDataLink, 'ActiveRecord', Parent, Host.FDataLink.DataSet.RecNo)"
             },
-            "items": "Range(LeftCol, IO + Cols.Count)",
+            "items": "Range(IO, IO + Cols.Count)",
             "let": {
               "Column": "Cols[Self - IO]",
-              "Left": "X0 + Sum(Range(LeftCol, Self), Cols[Self - IO].Width + Line)"
+              "Left": "X0 + Sum(Range(LeftCol, Self), Cols[Self - IO].Width + Line)",
+              "OnScreen": "(Self >= LeftCol) and (Left < Host.ClientWidth)"
             },
-            "where": "Left < Host.ClientWidth",
             "key": "Column.Index",
             "object": "Column",
             "name": "Column.FieldName",
             "class": "'TDBGridCell'",
             "text": "WithProp(Host.FDataLink, 'ActiveRecord', Parent, Column.Field.DisplayText)",
-            "bounds": "Rect(Left, Top, Left + Column.Width, Top + RowHeight)",
+            "visible": "OnScreen",
+            "bounds": "If(OnScreen, Rect(Left, Top, Left + Column.Width, Top + RowHeight), nil)",
             "properties": {
               "Row": "RecNo - 1",
               "Column": "Column.Title.Caption",
