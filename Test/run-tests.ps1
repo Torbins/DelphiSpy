@@ -430,78 +430,76 @@ foreach ($v in $variants) {
         Check 'set tree node Text' (SubProp $s 'Items[1].Text').value 'Changed node'
 
         # Adapters (Test\Adapters\TestListView.json): the list view's items as
-        # virtual elements. The no-packages inspectors don't read adapters yet.
-        if ($null -eq $v.Memory) {
-            $lv = Inspect $v.Arch (Child $form 'TListView' $null)
-            Check 'no adapter errors' @($lv.adapterErrors).Where({ $_ }).Count 0
-            $c = Request $v.Arch $lv @{ op = 'children' }
-            Check 'element names' (($c.children | ForEach-Object name) -join ',') 'item0,item1'
-            Check 'element flag' $c.children[1].element $true
-            $e = Request $v.Arch $lv @{ op = 'get'; address = ''; path = '/frmTest//lvItems/item1' }
-            Check 'element by path' $e.control.address $c.children[1].address
-            Check 'element class' $e.control.className 'TListItem'
-            Check 'element text' $e.control.text 'Changed item'
-            Check 'element host' $e.control.element.host $lv.control.address
-            Check 'element parent' $e.control.parents[0].name 'lvItems'
-            Check 'element text path' (@($e.control.paths | Where-Object kind -eq 'text')[0].path) "/frmTest//TListItem[@Text='Changed item']"
-            $s = Request $v.Arch $e @{ op = 'set'; property = 'Caption'; value = 'Element item' }
-            Check 'set element property' $s.control.text 'Element item'
-            # Picked at its center: the adapter's hitTest finds it
-            $pt = @([int](($e.control.screenRect.left + $e.control.screenRect.right) / 2),
-                [int](($e.control.screenRect.top + $e.control.screenRect.bottom) / 2))
-            $out = & "$Root\bin\$($v.Arch)\DelphiSpyInject.exe" --hwnd $lv.window.hwnd --x $pt[0] --y $pt[1]
-            $p = ($out -join '') | ConvertFrom-Json
-            Check 'picked element' $p.control.name 'item1'
-            Check 'picked element resolved from' $p.resolvedFrom 'frmTest.lvItems'
-            # A click at its center selects it
-            $i = Request $v.Arch $e @{ op = 'input'; click = 'left' }
-            Check 'element click' $i.ok $true
-            $lv = Request $v.Arch $lv @{ op = 'get' }
-            Check 'clicked item selected' (SubProp $lv 'Items[1].Selected').value 'True'
+        # virtual elements.
+        $lv = Inspect $v.Arch (Child $form 'TListView' $null)
+        Check 'no adapter errors' @($lv.adapterErrors).Where({ $_ }).Count 0
+        $c = Request $v.Arch $lv @{ op = 'children' }
+        Check 'element names' (($c.children | ForEach-Object name) -join ',') 'item0,item1'
+        Check 'element flag' $c.children[1].element $true
+        $e = Request $v.Arch $lv @{ op = 'get'; address = ''; path = '/frmTest//lvItems/item1' }
+        Check 'element by path' $e.control.address $c.children[1].address
+        Check 'element class' $e.control.className 'TListItem'
+        Check 'element text' $e.control.text 'Changed item'
+        Check 'element host' $e.control.element.host $lv.control.address
+        Check 'element parent' $e.control.parents[0].name 'lvItems'
+        Check 'element text path' (@($e.control.paths | Where-Object kind -eq 'text')[0].path) "/frmTest//TListItem[@Text='Changed item']"
+        $s = Request $v.Arch $e @{ op = 'set'; property = 'Caption'; value = 'Element item' }
+        Check 'set element property' $s.control.text 'Element item'
+        # Picked at its center: the adapter's hitTest finds it
+        $pt = @([int](($e.control.screenRect.left + $e.control.screenRect.right) / 2),
+            [int](($e.control.screenRect.top + $e.control.screenRect.bottom) / 2))
+        $out = & "$Root\bin\$($v.Arch)\DelphiSpyInject.exe" --hwnd $lv.window.hwnd --x $pt[0] --y $pt[1]
+        $p = ($out -join '') | ConvertFrom-Json
+        Check 'picked element' $p.control.name 'item1'
+        Check 'picked element resolved from' $p.resolvedFrom 'frmTest.lvItems'
+        # A click at its center selects it
+        $i = Request $v.Arch $e @{ op = 'input'; click = 'left' }
+        Check 'element click' $i.ok $true
+        $lv = Request $v.Arch $lv @{ op = 'get' }
+        Check 'clicked item selected' (SubProp $lv 'Items[1].Selected').value 'True'
 
-            # Nested elements (Test\Adapters\TestStringGrid.json): a string grid's
-            # rows, and their cells
-            $sg = Request $v.Arch $lv @{ op = 'get'; address = ''; path = '/frmTest//sgCells' }
-            Check 'grid rows' (($sg.control.children | ForEach-Object name) -join ',') 'Row0,Row1,Row2'
-            Check 'grid row childCount' $sg.control.children[1].childCount 3
-            $cell = Request $v.Arch $sg @{ op = 'get'; address = ''; path = '/frmTest//sgCells/Row1/City' }
-            Check 'cell text' $cell.control.text 'Rome'
-            Check 'cell class' $cell.control.className 'TStringGridCell'
-            Check 'cell parent' $cell.control.parents[0].name 'Row1'
-            Check 'cell parent is an element' $cell.control.parents[0].element $true
-            Check 'cell grandparent' $cell.control.parents[1].name 'sgCells'
-            Check 'cell Row property' (Prop $cell 'Row').value '1'
-            Check 'cell Column property' (Prop $cell 'Column').scope 'element'
-            Check 'cell element path' (@($cell.control.paths | Where-Object kind -eq 'element')[0].path) "/frmTest//TStringGridCell[@Row='1' and @Column='City']"
-            $byProps = Request $v.Arch $sg @{ op = 'get'; address = ''; path = "//TStringGridCell[@Row='2' and @Column='Code']" }
-            Check 'cell by properties' $byProps.control.text 'C3'
-            $val = Request $v.Arch $cell @{ op = 'value'; property = 'Column' }
-            Check 'cell value op' $val.value 'City'
-            $ev = Request $v.Arch $sg @{ op = 'eval'; expression = "Cells[1, 2] + '/' + Str(Sum(Range(4), Self))" }
-            Check 'eval op' $ev.value 'Rome/6'
-            $ev = Request $v.Arch $sg @{ op = 'eval'; expression = "Str(7 div 2) + Str(7 mod 2) + ' ' + Str(OffsetRect(Rect(1, 2, 3, 4), 10, 20)) + ' ' + FormatDateTime('yyyy-mm-dd', 2)" }
-            Check 'eval functions' $ev.value '31 (11, 22, 13, 24) 1900-01-01'
-            $ev = Request $v.Arch $cell @{ op = 'eval'; expression = "Str(Parent) + ':' + Str(Self)" }
-            Check 'eval on an element' $ev.value '2:1'
-            # Picked at its center: rows by hitTest, cells by bounds
-            $pt = @([int](($cell.control.screenRect.left + $cell.control.screenRect.right) / 2),
-                [int](($cell.control.screenRect.top + $cell.control.screenRect.bottom) / 2))
-            $out = & "$Root\bin\$($v.Arch)\DelphiSpyInject.exe" --hwnd $sg.control.hwnd --x $pt[0] --y $pt[1]
-            $p = ($out -join '') | ConvertFrom-Json
-            Check 'picked cell' $p.control.name 'City'
-            Check 'picked cell row' $p.control.parents[0].name 'Row1'
-            # Clicked, then typed into: the in-place editor gets the rest of the text
-            $code = Request $v.Arch $sg @{ op = 'get'; address = ''; path = '/frmTest//sgCells/Row2/Code' }
-            $i = Request $v.Arch $code @{ op = 'input'; click = 'left' }
-            Check 'cell click' $i.ok $true
-            $ev = Request $v.Arch $sg @{ op = 'eval'; expression = "Str(Col) + ',' + Str(Row)" }
-            Check 'clicked cell is current' $ev.value '2,3'
-            [void](Request $v.Arch $code @{ op = 'input'; text = 'Z' })
-            [void](Request $v.Arch $code @{ op = 'input'; text = '9' })
-            [void](Request $v.Arch $code @{ op = 'input'; keys = 'Enter' })
-            $code = Request $v.Arch $sg @{ op = 'get'; address = ''; path = '/frmTest//sgCells/Row2/Code' }
-            Check 'typed into cell' $code.control.text 'Z9'
-        }
+        # Nested elements (Test\Adapters\TestStringGrid.json): a string grid's
+        # rows, and their cells
+        $sg = Request $v.Arch $lv @{ op = 'get'; address = ''; path = '/frmTest//sgCells' }
+        Check 'grid rows' (($sg.control.children | ForEach-Object name) -join ',') 'Row0,Row1,Row2'
+        Check 'grid row childCount' $sg.control.children[1].childCount 3
+        $cell = Request $v.Arch $sg @{ op = 'get'; address = ''; path = '/frmTest//sgCells/Row1/City' }
+        Check 'cell text' $cell.control.text 'Rome'
+        Check 'cell class' $cell.control.className 'TStringGridCell'
+        Check 'cell parent' $cell.control.parents[0].name 'Row1'
+        Check 'cell parent is an element' $cell.control.parents[0].element $true
+        Check 'cell grandparent' $cell.control.parents[1].name 'sgCells'
+        Check 'cell Row property' (Prop $cell 'Row').value '1'
+        Check 'cell Column property' (Prop $cell 'Column').scope 'element'
+        Check 'cell element path' (@($cell.control.paths | Where-Object kind -eq 'element')[0].path) "/frmTest//TStringGridCell[@Row='1' and @Column='City']"
+        $byProps = Request $v.Arch $sg @{ op = 'get'; address = ''; path = "//TStringGridCell[@Row='2' and @Column='Code']" }
+        Check 'cell by properties' $byProps.control.text 'C3'
+        $val = Request $v.Arch $cell @{ op = 'value'; property = 'Column' }
+        Check 'cell value op' $val.value 'City'
+        $ev = Request $v.Arch $sg @{ op = 'eval'; expression = "Cells[1, 2] + '/' + Str(Sum(Range(4), Self))" }
+        Check 'eval op' $ev.value 'Rome/6'
+        $ev = Request $v.Arch $sg @{ op = 'eval'; expression = "Str(7 div 2) + Str(7 mod 2) + ' ' + Str(OffsetRect(Rect(1, 2, 3, 4), 10, 20)) + ' ' + FormatDateTime('yyyy-mm-dd', 2)" }
+        Check 'eval functions' $ev.value '31 (11, 22, 13, 24) 1900-01-01'
+        $ev = Request $v.Arch $cell @{ op = 'eval'; expression = "Str(Parent) + ':' + Str(Self)" }
+        Check 'eval on an element' $ev.value '2:1'
+        # Picked at its center: rows by hitTest, cells by bounds
+        $pt = @([int](($cell.control.screenRect.left + $cell.control.screenRect.right) / 2),
+            [int](($cell.control.screenRect.top + $cell.control.screenRect.bottom) / 2))
+        $out = & "$Root\bin\$($v.Arch)\DelphiSpyInject.exe" --hwnd $sg.control.hwnd --x $pt[0] --y $pt[1]
+        $p = ($out -join '') | ConvertFrom-Json
+        Check 'picked cell' $p.control.name 'City'
+        Check 'picked cell row' $p.control.parents[0].name 'Row1'
+        # Clicked, then typed into: the in-place editor gets the rest of the text
+        $code = Request $v.Arch $sg @{ op = 'get'; address = ''; path = '/frmTest//sgCells/Row2/Code' }
+        $i = Request $v.Arch $code @{ op = 'input'; click = 'left' }
+        Check 'cell click' $i.ok $true
+        $ev = Request $v.Arch $sg @{ op = 'eval'; expression = "Str(Col) + ',' + Str(Row)" }
+        Check 'clicked cell is current' $ev.value '2,3'
+        [void](Request $v.Arch $code @{ op = 'input'; text = 'Z' })
+        [void](Request $v.Arch $code @{ op = 'input'; text = '9' })
+        [void](Request $v.Arch $code @{ op = 'input'; keys = 'Enter' })
+        $code = Request $v.Arch $sg @{ op = 'get'; address = ''; path = '/frmTest//sgCells/Row2/Code' }
+        Check 'typed into cell' $code.control.text 'Z9'
 
         # A graphic control: requests go to its parent's window
         $r = Inspect $v.Arch (Child $form 'TPanel' 'LabelHost')
@@ -750,6 +748,26 @@ foreach ($v in $fmxVariants) {
         Check 'set color by number' (SubProp $s 'Fill.Color').value '#FF112233'
         $e = SetProp $a $s 'Fill.Color' 'NoSuchColor'
         CheckLike 'bad color error' $e.error '*is not a color*'
+
+        # Adapters (Test\Adapters\TestFmxRectangle.json): the rectangle's quarters
+        # as virtual elements, with bounds in its coordinates (dp)
+        $c = FmxRequest $a $form @{ op = 'children'; address = $rc.control.address }
+        Check 'FMX element names' (($c.children | Where-Object element | ForEach-Object name) -join ',') 'Quarter0,Quarter1,Quarter2,Quarter3'
+        $q = FmxRequest $a $form @{ op = 'get'; path = "//rctColor/TQuarter[@Row='1' and @Column='1']" }
+        Check 'FMX element by path' $q.control.name 'Quarter3'
+        Check 'FMX element parent' $q.control.parents[0].name 'rctColor'
+        Check 'FMX element no errors' @($q.adapterErrors).Where({ $_ }).Count 0
+        Check 'FMX element property' (Prop $q 'Row').value '1'
+        # The bottom right quarter of the rectangle on the screen
+        $r = $rc.control.screenRect
+        Check 'FMX element right' ([Math]::Abs($q.control.screenRect.right - $r.right) -le 2) $true
+        Check 'FMX element left' ([Math]::Abs($q.control.screenRect.left - ($r.left + $r.right) / 2) -le 2) $true
+        $p = PickCenter $a $form $q
+        Check 'FMX picked element' $p.control.name 'Quarter3'
+        $i = FmxRequest $a $form @{ op = 'input'; address = $q.control.address; click = 'left' }
+        Check 'FMX element click' $i.ok $true
+        $ev = FmxRequest $a $form @{ op = 'eval'; address = $q.control.address; expression = "Str(Self) + ' ' + Host.Name" }
+        Check 'FMX eval on an element' $ev.value '3 rctColor'
 
         if ($v.Memory -eq 'shared by the target') {
             # The inspector must finalize itself before the exe frees the memory manager it

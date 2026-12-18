@@ -1,0 +1,21 @@
+{
+  "description": "For Test\\run-tests.ps1: the quarters of the rectangle rctColor as virtual elements, to test adapters in the FMX inspectors. Their bounds are in the rectangle's coordinates (dp).",
+  "adapters": [
+    {
+      "class": "TRectangle",
+      "elements": {
+        "items": "If(Name = 'rctColor', Range(4), nil)",
+        "key": "Self",
+        "name": "'Quarter' + Str(Self)",
+        "class": "'TQuarter'",
+        "text": "'Q' + Str(Self)",
+        "bounds": "Rect((Self mod 2) * Host.Width * 0.5, (Self div 2) * Host.Height * 0.5, (Self mod 2 + 1) * Host.Width * 0.5, (Self div 2 + 1) * Host.Height * 0.5)",
+        "properties": {
+          "Row": "Self div 2",
+          "Column": "Self mod 2"
+        },
+        "identity": ["Row", "Column"]
+      }
+    }
+  ]
+}
