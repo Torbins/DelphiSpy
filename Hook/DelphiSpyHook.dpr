@@ -216,6 +216,7 @@ var
   Package, Prefix, NoPkgPrefix, Framework, Suffix, Path: string;
   Lib: HMODULE;
   Err: DWORD;
+  Active: TDelphiSpyActiveProc;
 begin
   Result := nil;
   if IsFmxWindow(Wnd) then
@@ -255,13 +256,30 @@ begin
       Exit;
     end;
 
-    // Stays loaded on purpose: unloading a package-based DLL from a live app is risky
-    Lib := LoadLibrary(PChar(Path));
-    if Lib = 0 then
+    Lib := GetModuleHandle(PChar(Path));
+    if Lib <> 0 then
     begin
-      Err := GetLastError;
-      SendError(ReplyWnd, 'Cannot load ' + Path + ' into the target (error ' + IntToStr(Err) + ').');
-      Exit;
+      // It finalized itself when the target began to end (DelphiSpy.TargetEnd)
+      @Active := GetProcAddress(Lib, PChar(DelphiSpyActiveExport));
+      if Assigned(Active) and not Active then
+      begin
+        SendError(ReplyWnd, 'The target is closing, and the inspector finalized itself.');
+        Exit;
+      end;
+    end
+    else
+    begin
+      // Stays loaded on purpose: unloading a package-based DLL from a live app is risky
+      Lib := LoadLibrary(PChar(Path));
+      if Lib = 0 then
+      begin
+        Err := GetLastError;
+        SendError(ReplyWnd, 'Cannot load ' + Path + ' into the target (error ' + IntToStr(Err) + ').');
+        Exit;
+      end;
+      // A package: loading it doesn't initialize its units (an inspector built
+      // before it was one has no Initialize, and is initialized already)
+      CallPackageProc(Lib, DelphiSpyInitializeExport);
     end;
   end;
 

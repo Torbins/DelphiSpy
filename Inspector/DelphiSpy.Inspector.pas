@@ -72,7 +72,7 @@ uses
   Vcl.Controls, Vcl.Forms,
   DelphiSpy.Protocol, DelphiSpy.Properties, DelphiSpy.Members, DelphiSpy.Target, DelphiSpy.MemoryManager,
   DelphiSpy.Report, DelphiSpy.VclProperties, DelphiSpy.ControlPath, DelphiSpy.IdleWait, DelphiSpy.Input,
-  DelphiSpy.Adapters, DelphiSpy.ElementReport;
+  DelphiSpy.Adapters, DelphiSpy.ElementReport, DelphiSpy.TargetEnd;
 
 type
   TControlAccess = class(TControl);
@@ -826,10 +826,22 @@ begin
   end;
 end;
 
+// The target is ending: the package inspector finalized itself before the
+// target's units (DelphiSpy.TargetEnd)
+function TargetEndedReply: string;
+begin
+  Result := ErrorReport('The application is closing.');
+end;
+
 procedure DelphiSpyInspect(Wnd: HWND; X, Y: Integer; ReplyWnd: HWND); stdcall;
 var
   Json: string;
 begin
+  if TargetEnded then
+  begin
+    SendReply(ReplyWnd, TargetEndedReply);
+    Exit;
+  end;
   try
     Json := BuildReport(Wnd, Point(X, Y));
   except
@@ -852,6 +864,11 @@ var
   Json: string;
   Saved: TDeferredReply;
 begin
+  if TargetEnded then
+  begin
+    SendReply(ReplyWnd, TargetEndedReply);
+    Exit;
+  end;
   // Ops "idle" and "input" reply later, once the target is idle
   Saved := DeferredReply;
   DeferredReply := WindowReply(ReplyWnd);

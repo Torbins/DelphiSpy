@@ -1,15 +1,28 @@
-library DelphiSpyInspect280;
+package DelphiSpyInspect280;
 
 { Inspector for targets built with Delphi 11 runtime packages (rtl280/vcl280).
-  Build with Delphi 11 and runtime packages rtl;vcl only (see build.cmd). }
+  A package that requires the target's rtl and vcl packages, built as
+  DelphiSpyInspect280.dll (see build.cmd): loading it initializes nothing.
+  The hook stub calls its Initialize export, and it finalizes itself when
+  the target ends (DelphiSpy.TargetEnd).
+  DelphiSpy.MemoryManager must stay the first unit. }
 
-{$IF CompilerVersion <> 35}
+{$IFNDEF VER350}
   {$MESSAGE FATAL 'DelphiSpyInspect280 must be built with Delphi 11 (rtl280/vcl280).'}
-{$IFEND}
+{$ENDIF}
 
-uses
-  DelphiSpy.Protocol in '..\Common\DelphiSpy.Protocol.pas',
+{$E dll}
+{$RUNONLY}
+{$IMPLICITBUILD ON}
+{$DESCRIPTION 'DelphiSpy inspector for Delphi 11 targets with runtime packages'}
+
+requires
+  rtl,
+  vcl;
+
+contains
   DelphiSpy.MemoryManager in 'DelphiSpy.MemoryManager.pas',
+  DelphiSpy.Protocol in '..\Common\DelphiSpy.Protocol.pas',
   DelphiSpy.Target in 'DelphiSpy.Target.pas',
   DelphiSpy.Properties in 'DelphiSpy.Properties.pas',
   DelphiSpy.Members in 'DelphiSpy.Members.pas',
@@ -21,11 +34,8 @@ uses
   DelphiSpy.IdleWait in 'DelphiSpy.IdleWait.pas',
   DelphiSpy.Input in 'DelphiSpy.Input.pas',
   DelphiSpy.VclProperties in 'DelphiSpy.VclProperties.pas',
-  DelphiSpy.Inspector in 'DelphiSpy.Inspector.pas';
+  DelphiSpy.Inspector in 'DelphiSpy.Inspector.pas',
+  DelphiSpy.TargetEnd in 'DelphiSpy.TargetEnd.pas',
+  DelphiSpy.VclPkg in 'DelphiSpy.VclPkg.pas';
 
-exports
-  DelphiSpyInspect,
-  DelphiSpyRequest;
-
-begin
 end.
