@@ -5,7 +5,8 @@ unit DelphiSpy.IdleWait;
   application is still busy with the previous one. "Idle" is what the
   framework means by it: its message loop found no message waiting and
   called Application.OnIdle (VCL: TApplication.Idle, FireMonkey:
-  TApplication.DoIdle).
+  TApplication.DoIdle) -- or, in a WinAPI dialog loop that never calls
+  it, found no message waiting and waited for one (see below).
 
   The reply comes later, from the target's GUI thread, through DeferredReply:
   through DelphiSpyInject.exe, which gets a "pending" reply at once (a
@@ -29,14 +30,29 @@ unit DelphiSpy.IdleWait;
     (reply with "timeout":true), and wraps OnIdle again if the application
     assigned it anew (a TApplicationEvents created meanwhile).
 
+  - A second idle signal, for loops that never call OnIdle: the same timer
+    firing after the posted message was received. A WM_TIMER is generated
+    only when the thread's queue is empty and the thread is waiting for a
+    message (GetMessage/WaitMessage), so the tick means the loop reached
+    that wait, with everything queued before the posted message already
+    handled; in TApplication.Idle that wait follows OnIdle, so this never
+    fires before the handler returned. Dialogs invoked through WinAPI
+    (MessageBox, DialogBox, the common dialogs) run their own nested
+    user32 loop, which dispatches our message-only window's messages but
+    never calls TApplication.HandleMessage, so OnIdle never fires there
+    (a VCL TForm.ShowModal loop does call HandleMessage, and is caught by
+    the link above). Such a loop that waits for messages is caught by the
+    timer; one that polls the queue (a menu being tracked, a window being
+    moved) is not, and neither is a loop that never waits.
+
   Once no one waits, OnIdle gets its handler back, unless the application
   assigned another since; a link is never freed, since the application may
   have kept it to chain to. The application object is reached by RTTI (its
   OnIdle property), so this works for the VCL with and without packages and
   for FireMonkey alike.
 
-  Not idle in this sense: a modal loop that doesn't call OnIdle (a Windows
-  message box, a menu being tracked, a window being moved), or input not
+  Not idle in this sense: a modal loop that polls the queue without
+  waiting (a menu being tracked, a window being moved), or input not
   delivered to the thread yet. }
 
 interface
@@ -347,8 +363,17 @@ var
 begin
   Now := GetTickCount64;
   for Waiter in Waiters.ToArray do
-    if Waiters.Contains(Waiter) and (Now >= Waiter.Deadline) then
-      ReplyTimeout(Waiter);
+    if Waiters.Contains(Waiter) then
+    begin
+      if Now >= Waiter.Deadline then
+        ReplyTimeout(Waiter)
+      else if Waiter.Received then
+        // The timer ticked after the posted message was handled: the
+        // queue was empty and the loop waited for a message, which is
+        // idle even in a WinAPI dialog loop that never calls OnIdle
+        // (see the header). OnIdle, where it runs, ran before that wait.
+        ReplyIdle(Waiter);
+    end;
   if Waiters.Count > 0 then
     Install;
 end;

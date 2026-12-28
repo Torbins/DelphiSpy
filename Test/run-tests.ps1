@@ -90,6 +90,14 @@ function SetProp($Arch, $Report, $Name, $Value) {
     return Request $Arch $Report @{ op = 'set'; property = $Name; value = $Value }
 }
 
+# Op "idle": the reply comes only once the target is idle, so the injector's
+# own timeout must leave room for the wait (as in DelphiSpyCli's --wait-idle)
+function IdleRequest($Arch, $Report, $TimeoutMs = 5000) {
+    $out = (@{ op = 'idle'; timeout = $TimeoutMs } | ConvertTo-Json -Compress) |
+        & "$Root\bin\$Arch\DelphiSpyInject.exe" --hwnd $Report.window.hwnd --timeout ($TimeoutMs + 5000) --request -
+    return ($out -join '') | ConvertFrom-Json
+}
+
 function Prop($Report, $Name) {
     return $Report.control.properties | Where-Object name -eq $Name
 }
@@ -525,6 +533,43 @@ foreach ($v in $variants) {
         $e = SetProp $v.Arch $s 'HotKey' 'Ctrl+NoSuchKey'
         CheckLike 'bad shortcut error' $e.error '*is not a shortcut*'
 
+        # Waiting for idle (op "idle"): plain, then with a WinAPI dialog open.
+        # MessageBox runs user32's own loop, which never calls OnIdle, so the
+        # second wait only passes through the check timer's fallback.
+        $r = Inspect $v.Arch (Child $form 'TButton' 'OK')
+        $i = IdleRequest $v.Arch $r
+        Check 'idle ok' $i.ok $true
+        Check 'idle idle' $i.idle $true
+        Check 'idle waitedMs' ($null -ne $i.waitedMs) $true
+
+        $d = Inspect $v.Arch (Child $form 'TButton' 'Dialog')
+        Check 'dialog button name' $d.control.name 'btnDialog'
+        $i = Request $v.Arch $d @{ op = 'input'; click = 'left'; wait = $false }
+        Check 'dialog click posted' $i.ok $true
+        $dialog = [IntPtr]::Zero
+        for ($n = 0; $n -lt 50; $n++) {
+            $dialog = [Win]::FindWindow('#32770', 'DelphiSpy dialog')
+            if ($dialog -ne [IntPtr]::Zero) { break }
+            Start-Sleep -Milliseconds 100
+        }
+        Check 'dialog appeared' ($dialog -ne [IntPtr]::Zero) $true
+        if ($dialog -ne [IntPtr]::Zero) {
+            $i = IdleRequest $v.Arch $d 5000
+            Check 'idle with WinAPI dialog ok' $i.ok $true
+            Check 'idle with WinAPI dialog idle' $i.idle $true
+            # Dismiss it by clicking its OK button, as a user would
+            $okBtn = [Win]::FindChild($dialog, 'Button', 'OK')
+            [void][Win]::PostMessage($okBtn, 0xF5, [IntPtr]::Zero, [IntPtr]::Zero)
+            for ($n = 0; $n -lt 50; $n++) {
+                if ([Win]::FindWindow('#32770', 'DelphiSpy dialog') -eq [IntPtr]::Zero) { break }
+                Start-Sleep -Milliseconds 100
+            }
+            Check 'dialog dismissed' ([Win]::FindWindow('#32770', 'DelphiSpy dialog') -eq [IntPtr]::Zero) $true
+        }
+        $i = IdleRequest $v.Arch $d
+        Check 'idle after dialog ok' $i.ok $true
+        Check 'idle after dialog idle' $i.idle $true
+
         Start-Sleep -Milliseconds 300
         Check 'target exited' $proc.HasExited $false
 
@@ -836,7 +881,9 @@ foreach ($v in $fmxVariants) {
 # $Server, and returns the replies
 function Remote($Server, $Password, [object[]]$Bodies) {
     $lines = ($Bodies | ForEach-Object { $_ | ConvertTo-Json -Compress }) -join "`n"
-    $out = $lines | & "$Root\bin\DelphiSpyRemote.exe" --server $Server --hosts 127.0.0.1 --password $Password --request -
+    # Broadcast discovery: the server binds its discovery UDP socket to the
+    # LAN interfaces, so --hosts 127.0.0.1 finds nothing on this machine
+    $out = $lines | & "$Root\bin\DelphiSpyRemote.exe" --server $Server --password $Password --request -
     return @($out | Where-Object { $_ } | ForEach-Object { $_ | ConvertFrom-Json })
 }
 
@@ -901,6 +948,11 @@ foreach ($v in $remoteVariants) {
         CheckLike 'bad value error' $r[4].error '*Cannot set Tag*'
         CheckLike 'stale address error' $r[5].error '*no longer exists*'
 
+        # Op "idle" over the network: the server sends the reply when ready
+        $r = Remote $server $password @(@{ op = 'idle'; timeout = 5000 })
+        Check 'remote idle ok' $r[0].ok $true
+        Check 'remote idle idle' $r[0].idle $true
+
         Start-Sleep -Milliseconds 300
         Check 'target exited' $proc.HasExited $false
         [void]$proc.CloseMainWindow()
@@ -930,7 +982,7 @@ foreach ($v in $remoteFmxVariants) {
         $server = "PID $($proc.Id),"
         # FMX starts the server later than the VCL: wait until it can be found
         for ($i = 0; $i -lt 40; $i++) {
-            $list = & "$Root\bin\DelphiSpyRemote.exe" --list --hosts 127.0.0.1
+            $list = & "$Root\bin\DelphiSpyRemote.exe" --list
             if ("$list" -like "*$server*") { break }
             Start-Sleep -Milliseconds 250
         }

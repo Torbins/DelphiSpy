@@ -26,8 +26,10 @@ type
     imgIcon: TImage;
     hkSave: THotKey;
     sgCells: TStringGrid;
+    btnDialog: TButton;
     procedure FormCreate(Sender: TObject);
     procedure btnOkClick(Sender: TObject);
+    procedure btnDialogClick(Sender: TObject);
     procedure actSaveExecute(Sender: TObject);
   end;
 
@@ -81,6 +83,15 @@ end;
 
 procedure TfrmTest.btnOkClick(Sender: TObject);
 begin
+  Tag := Tag + 1;
+end;
+
+procedure TfrmTest.btnDialogClick(Sender: TObject);
+begin
+  // A WinAPI dialog: user32 runs its own nested message loop, so
+  // Application.HandleMessage (and OnIdle) never runs while it is open.
+  // The idle tests in run-tests.ps1 wait for idle with it open.
+  MessageBox(Handle, 'DelphiSpy dialog test', 'DelphiSpy dialog', MB_OK);
   Tag := Tag + 1;
 end;
 

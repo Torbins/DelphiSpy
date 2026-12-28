@@ -84,6 +84,15 @@ object frmTest: TfrmTest
     Action = actSave
     TabOrder = 5
   end
+  object btnDialog: TButton
+    Left = 232
+    Top = 60
+    Width = 100
+    Height = 28
+    Caption = 'Dialog'
+    TabOrder = 12
+    OnClick = btnDialogClick
+  end
   object edtLabeled: TLabeledEdit
     Left = 300
     Top = 60

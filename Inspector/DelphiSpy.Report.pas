@@ -527,6 +527,29 @@ begin
   end;
 end;
 
+// The topmost visible top-level window at SearchPt that belongs to this
+// process, in z-order; windows of other processes (a shell overlay, say)
+// are skipped, so picking still finds the target's window under one
+var
+  SearchPt: TPoint;
+  SearchFound: HWND;
+
+function TopWindowAtPoint(Wnd: HWND; LParam: LPARAM): BOOL; stdcall;
+var
+  R: TRect;
+  Pid: DWORD;
+begin
+  Result := True; // keep enumerating
+  if not IsWindowVisible(Wnd) then
+    Exit;
+  if not GetWindowRect(Wnd, R) or not PtInRect(R, SearchPt) then
+    Exit;
+  if (GetWindowThreadProcessId(Wnd, Pid) = 0) or (Pid <> GetCurrentProcessId) then
+    Exit;
+  SearchFound := Wnd;
+  Result := False;
+end;
+
 function WindowAtPhysicalPoint(var Pt: TPoint; AtCursor: Boolean): HWND;
 var
   SetContext: TSetThreadDpiAwarenessContext;
@@ -542,10 +565,14 @@ begin
   try
     if AtCursor then
       GetCursorPos(Pt);
-    Result := WindowFromPoint(Pt);
+    // WindowFromPoint takes the topmost window at the point, whatever
+    // process it belongs to; walk the z-order for one of ours instead
+    SearchPt := Pt;
+    SearchFound := 0;
+    EnumWindows(@TopWindowAtPoint, 0);
+    Result := SearchFound;
     if Result = 0 then
       Exit;
-    Result := GetAncestor(Result, GA_ROOT);
     repeat
       ClientPt := Pt;
       ScreenToClient(Result, ClientPt);
