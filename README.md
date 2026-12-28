@@ -184,6 +184,7 @@ bin\DelphiSpyCli.exe --process MyApp --wait-idle 10000 --select "//lblStatus" --
 bin\DelphiSpyCli.exe --process MyApp --select "//edtName" --type "John Smith"
 bin\DelphiSpyCli.exe --process MyApp --select "//TButton[@Caption='OK']" --click
 bin\DelphiSpyCli.exe --process MyApp --keys "Ctrl+S"
+bin\DelphiSpyCli.exe --process MyApp --topmost --keys "Esc"          :: to its topmost window (a dialog or menu)
 bin\DelphiSpyCli.exe --process MyApp --class TfrmMain --filter font --pretty   :: only the properties about fonts
 echo {"op":"get"} | bin\DelphiSpyCli.exe --process MyApp --request -
 ```
@@ -214,7 +215,7 @@ Action (one; without one, the target's report is printed):
 | `--keys <keys>` | Presses keys in the target (focused first; for a form, its active control): chords separated by spaces, the keys of a chord by `+`, e.g. `"Ctrl+S"`, `"Tab Tab Enter"`, `"Alt+F4"`, `"Shift+Home Delete"`. |
 | `--request <file \| ->` | Each line of a UTF-8 file, or of stdin, is a JSON request (see below); `address` is the target's unless the request names one. Each reply is printed on a line. |
 
-`--address <address>` acts on another control of the target's process, by an address from an earlier report (`control.address`, or one of `parents` and `children`). `--filter <text>` keeps the properties whose path or value contains the text, not case sensitive, like the filter box of DelphiSpy.exe: `control.properties` becomes a flat list of every property that matches, members of object and record properties included (`Font.Size`, each without its own members), and `control.propertyFilter` gives the text. It applies to every report printed, also those of `--set` and `--request`. `--pretty` indents the JSON, `--timeout <ms>` sets how long the injector waits for the reply.
+`--topmost`, with an input action (`--click`, `--right-click`, `--double-click`, `--type`, `--keys`), sends the input to the topmost window of the target process instead of to a control: a WinAPI dialog or popup menu, which has no control (see [Input](#input)). It takes no `--at`, `--select`, `--address` or `--request`; a click takes the window's center. `--address <address>` acts on another control of the target's process, by an address from an earlier report (`control.address`, or one of `parents` and `children`). `--filter <text>` keeps the properties whose path or value contains the text, not case sensitive, like the filter box of DelphiSpy.exe: `control.properties` becomes a flat list of every property that matches, members of object and record properties included (`Font.Size`, each without its own members), and `control.propertyFilter` gives the text. It applies to every report printed, also those of `--set` and `--request`. `--pretty` indents the JSON, `--timeout <ms>` sets how long the injector waits for the reply.
 
 `--wait-idle <ms>` first waits until the target is idle: it has processed the messages and input it had, and its `Application.OnIdle` ran (op `idle`, below). For UI automation: send input, wait, then read or act. The action follows the wait; without an action, the reply of the wait is printed (`{"ok":true,"idle":true,"waitedMs":2484}`). If the target isn't idle within `<ms>`, the reply has `"timeout":true`, the action is not done, and the exit code is 3 (`--get` writes the error to stderr).
 

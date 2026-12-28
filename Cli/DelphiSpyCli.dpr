@@ -56,6 +56,9 @@ program DelphiSpyCli;
                               (within --wait-idle, or 10 s; exit code 3 if
                               not), or at once with --no-wait. A hidden or
                               disabled target gets no input, unless --force.
+                              With --topmost, input goes to the target
+                              process's topmost window instead of a control
+                              (a WinAPI dialog or popup menu, not a control).
     --request <file | ->      each line of a UTF-8 file, or of stdin, is a JSON
                               request (see DelphiSpyRequest in
                               Inspector\DelphiSpy.Inspector.pas); "address" is
@@ -148,6 +151,9 @@ const
     '  --wait-idle <ms>          first wait until the target has processed its messages and input'#13#10 +
     '                            and Application.OnIdle ran; exit code 3 if not within <ms>. Then'#13#10 +
     '                            the action, if any; without one, prints {"ok":true,"idle":true,...}'#13#10 +
+    '  --topmost                 with an input action, send it to the topmost'#13#10 +
+    '                            window of the process (a WinAPI dialog or popup'#13#10 +
+    '                            menu), not to a control'#13#10 +
     '  --pretty                  indent the JSON'#13#10 +
     '  --timeout <ms>            how long to wait for the reply'#13#10 +
     ''#13#10 +
@@ -164,6 +170,7 @@ const
     '  DelphiSpyCli.exe --process MyApp --select "//edtName" --type "John Smith"'#13#10 +
     '  DelphiSpyCli.exe --process MyApp --select "//TButton[@Caption=''OK'']" --click'#13#10 +
     '  DelphiSpyCli.exe --process MyApp --keys "Ctrl+S"'#13#10 +
+    '  DelphiSpyCli.exe --process MyApp --topmost --keys "Esc"'#13#10 +
     ''#13#10 +
     'Exit code: 0 ok, 1 error, 2 no arguments, 3 not idle within --wait-idle.'#13#10;
 
@@ -226,8 +233,8 @@ procedure CheckArgs;
 const
   WithValue: array[0..15] of string = ('process', 'pid', 'caption', 'class', 'at', 'get', 'set',
     'request', 'address', 'timeout', 'filter', 'select', 'wait-idle', 'type', 'keys', 'eval');
-  Flags: array[0..8] of string = ('list', 'children', 'pretty', 'help', 'click', 'right-click', 'double-click',
-    'no-wait', 'force');
+  Flags: array[0..9] of string = ('list', 'children', 'pretty', 'help', 'click', 'right-click', 'double-click',
+    'no-wait', 'force', 'topmost');
 var
   I: Integer;
   Name, S: string;
@@ -863,6 +870,17 @@ begin
       '--double-click, --type, --keys or --request.');
   if HasFlag('list') and FindArg('wait-idle', Text) then
     raise ECliError.Create('--list doesn''t take --wait-idle.');
+  if HasFlag('topmost') then
+  begin
+    if not (HasFlag('click') or HasFlag('right-click') or HasFlag('double-click') or
+      FindArg('type', Text) or FindArg('keys', Text)) then
+      raise ECliError.Create('--topmost needs an input action: --click, --right-click, ' +
+        '--double-click, --type or --keys.');
+    if FindArg('at', Text) or FindArg('select', Text) or FindArg('address', Text) or
+      FindArg('request', Text) then
+      raise ECliError.Create('--topmost takes no --at, --select, --address or --request: ' +
+        'input goes to the topmost window, not to a control.');
+  end;
 
   if FindArg('at', Text) then
   begin
@@ -1040,6 +1058,10 @@ begin
         Request.AddPair('text', Text)
       else if FindArg('keys', Text) then
         Request.AddPair('keys', Text);
+      // The topmost window of the process, not a control (see the inspector's
+      // "topmost" branch); a click takes its center
+      if HasFlag('topmost') then
+        Request.AddPair('topmost', TJSONBool.Create(True));
       // The point of --at, not the center of the control there
       if (Request.GetValue('click') <> nil) and FindArg('at', Line) then
       begin
@@ -1052,7 +1074,12 @@ begin
         Request.AddPair('wait', TJSONBool.Create(False));
       if HasFlag('force') then
         Request.AddPair('force', TJSONBool.Create(True));
-      Text := SendToTarget(Target, Request, IntToStr(Int64(IdleMs) + 5000));
+      // With "topmost" there is no control to resolve: any window of the
+      // process reaches the inspector, which takes its topmost window
+      if HasFlag('topmost') then
+        Text := SendRequest(Target.Wnd, Request.ToJSON, IntToStr(Int64(IdleMs) + 5000))
+      else
+        Text := SendToTarget(Target, Request, IntToStr(Int64(IdleMs) + 5000));
     finally
       Request.Free;
     end;
