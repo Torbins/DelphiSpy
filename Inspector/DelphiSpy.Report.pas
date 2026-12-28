@@ -91,31 +91,23 @@ uses
   Winapi.Messages, System.Math, System.Generics.Collections, DelphiSpy.Protocol, DelphiSpy.Properties, DelphiSpy.Target,
   DelphiSpy.MemoryManager;
 
-type
-  TSetThreadDpiAwarenessContext = function(Context: THandle): THandle; stdcall;
-
 const
-  DpiAwarenessPerMonitorV2 = THandle(-4);
   // Levels of object properties, collection items and record fields below
   // the control's properties
   MaxPropertyDepth = 4;
 
 procedure TDpiMapping.Init(Wnd: HWND);
 var
-  SetContext: TSetThreadDpiAwarenessContext;
-  Old: THandle;
+  Old: DPI_AWARENESS_CONTEXT;
 begin
   GetWindowRect(Wnd, Logical);
   Physical := Logical;
-  @SetContext := GetProcAddress(GetModuleHandle(user32), 'SetThreadDpiAwarenessContext');
-  if not Assigned(SetContext) then
-    Exit;
-  Old := SetContext(DpiAwarenessPerMonitorV2);
-  if Old <> 0 then
+  Old := SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+  if Old <> nil then
     try
       GetWindowRect(Wnd, Physical);
     finally
-      SetContext(Old);
+      SetThreadDpiAwarenessContext(Old);
     end;
 end;
 
@@ -564,16 +556,12 @@ end;
 
 function WindowAtPhysicalPoint(var Pt: TPoint; AtCursor: Boolean): HWND;
 var
-  SetContext: TSetThreadDpiAwarenessContext;
-  Old: THandle;
+  Old: DPI_AWARENESS_CONTEXT;
   Child: HWND;
   ClientPt: TPoint;
 begin
   // Physical coordinates, also in a DPI-unaware target
-  @SetContext := GetProcAddress(GetModuleHandle(user32), 'SetThreadDpiAwarenessContext');
-  Old := 0;
-  if Assigned(SetContext) then
-    Old := SetContext(DpiAwarenessPerMonitorV2);
+  Old := SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
   try
     if AtCursor then
       GetCursorPos(Pt);
@@ -594,8 +582,8 @@ begin
       Result := Child;
     until False;
   finally
-    if Old <> 0 then
-      SetContext(Old);
+    if Old <> nil then
+      SetThreadDpiAwarenessContext(Old);
   end;
 end;
 
@@ -684,18 +672,14 @@ end;
 
 function WindowsReply(Request: TJSONObject): string;
 var
-  SetContext: TSetThreadDpiAwarenessContext;
-  Old: THandle;
+  Old: DPI_AWARENESS_CONTEXT;
   Wnd: HWND;
   Reply: TJSONObject;
 begin
   if RequestHwnd(Request, Wnd) and not OwnWindow(Wnd) then
     Exit(ErrorReport(Format('Window $%x is not a window of this process.', [NativeUInt(Wnd)])));
   // Physical rects, also in a DPI-unaware target
-  @SetContext := GetProcAddress(GetModuleHandle(user32), 'SetThreadDpiAwarenessContext');
-  Old := 0;
-  if Assigned(SetContext) then
-    Old := SetContext(DpiAwarenessPerMonitorV2);
+  Old := SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
   try
     Reply := TJSONObject.Create;
     try
@@ -722,8 +706,8 @@ begin
       Reply.Free;
     end;
   finally
-    if Old <> 0 then
-      SetContext(Old);
+    if Old <> nil then
+      SetThreadDpiAwarenessContext(Old);
   end;
 end;
 

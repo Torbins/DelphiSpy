@@ -94,10 +94,6 @@ const
   WM_DELPHISPY_KEYSTATE = WM_APP + $5351;
   WM_DELPHISPY_MOUSECALL = WM_APP + $5352;
   DefaultTimeout = 10000;
-  DpiAwarenessPerMonitorV2 = THandle(-4);
-
-type
-  TSetThreadDpiAwarenessContext = function(Context: THandle): THandle; stdcall;
 
 type
   TModifier = (mdCtrl, mdShift, mdAlt, mdWin);
@@ -517,8 +513,7 @@ var
   Buffer: array[0..255] of Char;
   ClassName: string;
   R: TRect;
-  SetContext: TSetThreadDpiAwarenessContext;
-  Old: THandle;
+  Old: DPI_AWARENESS_CONTEXT;
 begin
   Result := Default(TInputTarget);
   Result.MouseWnd := Wnd;
@@ -530,18 +525,15 @@ begin
   Result.Visible := IsWindowVisible(Wnd);
   Result.Enabled := IsWindowEnabled(Wnd);
   // The window's center in physical screen coordinates
-  @SetContext := GetProcAddress(GetModuleHandle(user32), 'SetThreadDpiAwarenessContext');
-  Old := 0;
-  if Assigned(SetContext) then
-    Old := SetContext(DpiAwarenessPerMonitorV2);
+  Old := SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
   try
     if GetWindowRect(Wnd, R) then
       Result.Center := Point((R.Left + R.Right) div 2, (R.Top + R.Bottom) div 2)
     else
       Result.Center := Point(0, 0);
   finally
-    if Old <> 0 then
-      SetContext(Old);
+    if Old <> nil then
+      SetThreadDpiAwarenessContext(Old);
   end;
   Result.KeyWindow :=
     function: HWND
