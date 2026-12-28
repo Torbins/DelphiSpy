@@ -32,7 +32,12 @@ unit DelphiSpy.Input;
   as with real input; "force": true sends it anyway. With "wait" (true by
   default), the reply comes once the input has been processed and the target
   is idle again (DelphiSpy.IdleWait, "timeout" in ms); with "wait": false, as
-  soon as the messages are posted. }
+  soon as the messages are posted.
+
+  Op "input" also takes a window, not a control: "hwnd" of op "windows",
+  or "topmost": true for the topmost window of the process
+  (RawWindowInputTarget). That reaches WinAPI dialogs (#32770) and popup
+  menus (#32768), which are not VCL or FMX controls. }
 
 interface
 
@@ -56,12 +61,23 @@ type
     KeyWindow: TFunc<HWND>;
     // The TApplication, for waiting until idle
     App: TObject;
+    // Mouse input goes to the child window at the point instead of MouseWnd
+    // (a dialog's buttons are children; DefDlgProc does not forward mouse
+    // messages to them)
+    ResolveChild: Boolean;
     // Instead of posting mouse messages to MouseWnd, posted steps call it with
     // each message and the point in MouseWnd's client coordinates, in order
     // with the other input; may be nil. For frameworks that don't take the
     // point from the messages (FireMonkey of Delphi 10.4 reads the cursor).
     MouseCall: TProc<UINT, TPoint>;
   end;
+
+// A target that is a window, not a VCL or FMX control: a WinAPI dialog
+// (#32770), a popup menu (#32768), or any other window of the process.
+// Mouse input goes to the window at the given point; keys and text go to
+// the focused window inside it, if there is one, else to the window
+// itself, which its modal loop routes to the right place
+function RawWindowInputTarget(Wnd: HWND; App: TObject): TInputTarget;
 
 // Op "input": posts the input and returns the reply, or '' if the reply
 // comes later (DelphiSpy.IdleWait.DeferredReply)
@@ -78,6 +94,10 @@ const
   WM_DELPHISPY_KEYSTATE = WM_APP + $5351;
   WM_DELPHISPY_MOUSECALL = WM_APP + $5352;
   DefaultTimeout = 10000;
+  DpiAwarenessPerMonitorV2 = THandle(-4);
+
+type
+  TSetThreadDpiAwarenessContext = function(Context: THandle): THandle; stdcall;
 
 type
   TModifier = (mdCtrl, mdShift, mdAlt, mdWin);
@@ -492,13 +512,54 @@ begin
     Result := Target.Ctrl.ClassName;
 end;
 
+function RawWindowInputTarget(Wnd: HWND; App: TObject): TInputTarget;
+var
+  Buffer: array[0..255] of Char;
+  ClassName: string;
+  R: TRect;
+  SetContext: TSetThreadDpiAwarenessContext;
+  Old: THandle;
+begin
+  Result := Default(TInputTarget);
+  Result.MouseWnd := Wnd;
+  Result.ResolveChild := True;
+  SetString(ClassName, Buffer, GetClassName(Wnd, Buffer, Length(Buffer)));
+  Result.Name := ClassName;
+  // The window itself only: a modal dialog's owner is disabled, which is
+  // what makes it modal, and must not count against the dialog
+  Result.Visible := IsWindowVisible(Wnd);
+  Result.Enabled := IsWindowEnabled(Wnd);
+  // The window's center in physical screen coordinates
+  @SetContext := GetProcAddress(GetModuleHandle(user32), 'SetThreadDpiAwarenessContext');
+  Old := 0;
+  if Assigned(SetContext) then
+    Old := SetContext(DpiAwarenessPerMonitorV2);
+  try
+    if GetWindowRect(Wnd, R) then
+      Result.Center := Point((R.Left + R.Right) div 2, (R.Top + R.Bottom) div 2)
+    else
+      Result.Center := Point(0, 0);
+  finally
+    if Old <> 0 then
+      SetContext(Old);
+  end;
+  Result.KeyWindow :=
+    function: HWND
+    begin
+      Result := GetFocus;
+      if (Result = 0) or not ((IsWindow(Wnd) and (Result = Wnd)) or IsChild(Wnd, Result)) then
+        Result := Wnd;
+    end;
+  Result.App := App;
+end;
+
 function InputReply(const Target: TInputTarget; Request: TJSONObject): string;
 var
   Poster: TPoster;
   Click, Text, Keys, Kind: string;
   HasClick, HasText, HasKeys, Force, Wait: Boolean;
   ScreenPt: TPoint;
-  KeyWnd: HWND;
+  MouseTarget, Child, KeyWnd: HWND;
   Reply, Final: TJSONObject;
   FocusError: string;
   Pair: TJSONPair;
@@ -531,7 +592,15 @@ begin
       ScreenPt := Target.Center;
       if Request.GetValue('x') <> nil then
         ScreenPt := Point(Request.GetValue<Integer>('x'), Request.GetValue<Integer>('y', ScreenPt.Y));
-      PostClick(Poster, Target.MouseWnd, ScreenPt, Click, Target.MouseCall);
+      MouseTarget := Target.MouseWnd;
+      if Target.ResolveChild and (MouseTarget <> 0) then
+      begin
+        Child := ChildWindowFromPointEx(MouseTarget, ClientPoint(MouseTarget, ScreenPt),
+          CWP_SKIPINVISIBLE or CWP_SKIPTRANSPARENT);
+        if (Child <> 0) and (Child <> MouseTarget) then
+          MouseTarget := Child;
+      end;
+      PostClick(Poster, MouseTarget, ScreenPt, Click, Target.MouseCall);
     end
     else
     begin
@@ -567,7 +636,10 @@ begin
   Reply := TJSONObject.Create;
   try
     AddStr(Reply, 'input', Kind);
-    AddStr(Reply, 'address', AddressText(Target.Ctrl));
+    if Target.Ctrl <> nil then
+      AddStr(Reply, 'address', AddressText(Target.Ctrl));
+    if Target.MouseWnd <> 0 then
+      AddInt(Reply, 'hwnd', Target.MouseWnd);
     AddInt(Reply, 'posted', Poster.Count);
     if FocusError <> '' then
       AddStr(Reply, 'focusError', FocusError);

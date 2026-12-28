@@ -894,14 +894,24 @@ begin
     Op := Request.GetValue<string>('op', '');
     if SameText(Op, 'forms') then
       Exit(FormsReply);
+    if SameText(Op, 'windows') then
+      Exit(WindowsReply(Request));
     if SameText(Op, 'pick') then
       Exit(PickReply(Request));
     if SameText(Op, 'idle') then
       Exit(IdleReply(Request, ApplicationOf(TargetForms)));
+    if SameText(Op, 'input') and (RequestHwnd(Request, Wnd) or Request.GetValue<Boolean>('topmost', False)) then
+    begin
+      if Wnd = 0 then
+        Wnd := TopmostWindow;
+      if (Wnd = 0) or not OwnWindow(Wnd) then
+        Exit(ErrorReport('Op "input" needs a window of this process: "hwnd" of op "windows", or "topmost": true.'));
+      Exit(InputReply(RawWindowInputTarget(Wnd, ApplicationOf(TargetForms)), Request));
+    end;
     if not SameText(Op, 'get') and not SameText(Op, 'set') and not SameText(Op, 'children') and
       not SameText(Op, 'value') and not SameText(Op, 'input') and not SameText(Op, 'eval') then
       Exit(ErrorReport(Format('Unknown request op "%s"; use "get", "set", "value", "children", "input", ' +
-        '"eval", "idle", "forms" or "pick".', [Op])));
+        '"eval", "idle", "forms", "windows" or "pick".', [Op])));
     // With "path", "address" is optional: the control the path starts at
     Ctrl := nil;
     if TryStrToUInt64(Request.GetValue<string>('address', ''), Address) then

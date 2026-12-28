@@ -102,6 +102,14 @@ function SetProp($Arch, $Report, $Name, $Value) {
     return Request $Arch $Report @{ op = 'set'; property = $Name; value = $Value }
 }
 
+# Ops "windows" and "input" by "hwnd" or "topmost": raw-window input waits
+# for idle, so the injector's own timeout must leave room for it
+function WindowRequest($Arch, $Report, [hashtable]$Body) {
+    $out = ($Body | ConvertTo-Json -Compress) |
+        & "$Root\bin\$Arch\DelphiSpyInject.exe" --hwnd $Report.window.hwnd --timeout 15000 --request -
+    return ($out -join '') | ConvertFrom-Json
+}
+
 # Op "idle": the reply comes only once the target is idle, so the injector's
 # own timeout must leave room for the wait (as in DelphiSpyCli's --wait-idle)
 function IdleRequest($Arch, $Report, $TimeoutMs = 5000) {
@@ -569,21 +577,40 @@ foreach ($v in $variants) {
             $i = IdleRequest $v.Arch $d 5000
             Check 'idle with WinAPI dialog ok' $i.ok $true
             Check 'idle with WinAPI dialog idle' $i.idle $true
-            # Dismiss it by clicking its OK button, as a user would
-            $okBtn = [Win]::FindChild($dialog, 'Button', 'OK')
-            [void][Win]::PostMessage($okBtn, 0xF5, [IntPtr]::Zero, [IntPtr]::Zero)
+            # Op "windows" lists the dialog (and menus), and names it topmost
+            $ws = WindowRequest $v.Arch $d @{ op = 'windows' }
+            Check 'windows ok' $ws.ok $true
+            Check 'windows topmost is dialog' $ws.topmost $dialog.ToInt64()
+            Check 'windows has dialog' (@($ws.windows | Where-Object { $_.hwnd -eq $dialog.ToInt64() -and $_.className -eq '#32770' }).Count) 1
+            # Click its OK button through op "input" by "hwnd"
+            $kids = WindowRequest $v.Arch $d @{ op = 'windows'; hwnd = $dialog.ToInt64() }
+            $ok = $kids.windows | Where-Object { $_.className -eq 'Button' -and $_.text -eq 'OK' }
+            $i = WindowRequest $v.Arch $d @{ op = 'input'; hwnd = $dialog.ToInt64(); click = 'left';
+                x = [int](($ok.rect.left + $ok.rect.right) / 2); y = [int](($ok.rect.top + $ok.rect.bottom) / 2) }
+            Check 'dialog OK click ok' $i.ok $true
+            Check 'dialog OK click hwnd' $i.hwnd $dialog.ToInt64()
             for ($n = 0; $n -lt 50; $n++) {
                 if ([Win]::FindWindow('#32770', 'DelphiSpy dialog') -eq [IntPtr]::Zero) { break }
                 Start-Sleep -Milliseconds 100
             }
             Check 'dialog dismissed' ([Win]::FindWindow('#32770', 'DelphiSpy dialog') -eq [IntPtr]::Zero) $true
         }
+        # Again, dismissed by a key sent to the topmost window
+        $i = Request $v.Arch $d @{ op = 'input'; click = 'left'; wait = $false }
+        for ($n = 0; $n -lt 50; $n++) {
+            if ([Win]::FindWindow('#32770', 'DelphiSpy dialog') -ne [IntPtr]::Zero) { break }
+            Start-Sleep -Milliseconds 100
+        }
+        $i = WindowRequest $v.Arch $d @{ op = 'input'; topmost = $true; keys = 'Esc' }
+        Check 'dialog Esc ok' $i.ok $true
+        Check 'dialog dismissed by Esc' ([Win]::FindWindow('#32770', 'DelphiSpy dialog') -eq [IntPtr]::Zero) $true
         $i = IdleRequest $v.Arch $d
         Check 'idle after dialog ok' $i.ok $true
         Check 'idle after dialog idle' $i.idle $true
 
         # A popup menu: TrackPopupMenu runs user32's own loop, like a dialog.
-        # Dismiss it with Escape, which the menu loop takes as a cancel.
+        # Input to it goes by "hwnd" or "topmost" (op "windows"), by click
+        # at a point or by keys.
         $m = Inspect $v.Arch (Child $form 'TButton' 'Menu')
         Check 'menu button name' $m.control.name 'btnMenu'
         $i = Request $v.Arch $m @{ op = 'input'; click = 'left'; wait = $false }
@@ -599,14 +626,31 @@ foreach ($v in $variants) {
             $i = IdleRequest $v.Arch $m 5000
             Check 'idle with popup menu ok' $i.ok $true
             Check 'idle with popup menu idle' $i.idle $true
-            [void][Win]::PostMessage($menu, 0x100, [IntPtr]0x1B, [IntPtr]::Zero)
-            [void][Win]::PostMessage($menu, 0x101, [IntPtr]0x1B, [IntPtr]::Zero)
+            # Op "windows" names the menu topmost
+            $ws = WindowRequest $v.Arch $m @{ op = 'windows' }
+            Check 'windows topmost is menu' $ws.topmost $menu.ToInt64()
+            Check 'windows has menu' (@($ws.windows | Where-Object { $_.hwnd -eq $menu.ToInt64() -and $_.className -eq '#32768' }).Count) 1
+            # Click its first item through op "input" by "topmost"
+            $mr = ($ws.windows | Where-Object hwnd -eq $menu.ToInt64()).rect
+            $i = WindowRequest $v.Arch $m @{ op = 'input'; topmost = $true; click = 'left';
+                x = $mr.left + 30; y = [int]($mr.top + ($mr.bottom - $mr.top) / 4) }
+            Check 'menu item click ok' $i.ok $true
+            Check 'menu item click hwnd' $i.hwnd $menu.ToInt64()
             for ($n = 0; $n -lt 50; $n++) {
                 if ([Win]::FindWindowByClass('#32768') -eq [IntPtr]::Zero) { break }
                 Start-Sleep -Milliseconds 100
             }
             Check 'popup menu dismissed' ([Win]::FindWindowByClass('#32768') -eq [IntPtr]::Zero) $true
         }
+        # Again, dismissed by keys sent to the topmost window: Down, then Enter
+        $i = Request $v.Arch $m @{ op = 'input'; click = 'left'; wait = $false }
+        for ($n = 0; $n -lt 50; $n++) {
+            if ([Win]::FindWindowByClass('#32768') -ne [IntPtr]::Zero) { break }
+            Start-Sleep -Milliseconds 100
+        }
+        $i = WindowRequest $v.Arch $m @{ op = 'input'; topmost = $true; keys = 'Down Enter' }
+        Check 'menu keys ok' $i.ok $true
+        Check 'popup menu dismissed by keys' ([Win]::FindWindowByClass('#32768') -eq [IntPtr]::Zero) $true
         $i = IdleRequest $v.Arch $m
         Check 'idle after popup menu ok' $i.ok $true
         Check 'idle after popup menu idle' $i.idle $true

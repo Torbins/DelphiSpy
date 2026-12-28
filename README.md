@@ -286,7 +286,21 @@ echo {"op":"input","path":"//edtName","text":"John"} | bin\x86\DelphiSpyInject.e
 
 The messages are posted from inside the target, on its GUI thread, as the input would arrive: no window has to be in the foreground, the mouse doesn't move, and a locked or disconnected session is fine. The state of the modifier keys and mouse buttons (what `GetKeyState` returns while the messages are processed) is set by steps posted in between to a window of the inspector. Over the network the input works the same.
 
-The reply has `input` (the kind), `address`, `posted` (messages posted) and `focusError` if the control couldn't be focused; with `"wait"` (the default), it comes once the input was processed and the target is idle again (as op `idle`, within `"timeout"` ms), with `idle` and `waitedMs`. `"force": true` sends input to a hidden or disabled control too, though a disabled window may still ignore it. Input can't reach a modal loop that isn't the application's own (a Windows message box), and it doesn't pass through low-level keyboard or mouse hooks, or `GetAsyncKeyState`.
+The reply has `input` (the kind), `address`, `hwnd` (the window the messages went to), `posted` (messages posted) and `focusError` if the control couldn't be focused; with `"wait"` (the default), it comes once the input was processed and the target is idle again (as op `idle`, within `"timeout"` ms), with `idle` and `waitedMs`. `"force": true` sends input to a hidden or disabled control too, though a disabled window may still ignore it. Input doesn't pass through low-level keyboard or mouse hooks, or `GetAsyncKeyState`.
+
+Op `input` also takes a window, not a control: `"hwnd"` (an Int64 number or a decimal or `$hex` string) or `"topmost": true` for the topmost window of the process. That reaches WinAPI dialogs (`#32770`) and popup menus (`#32768`), which are not VCL or FireMonkey controls, and VCL modal forms are reached the same way if their controls aren't at hand. A click goes to the child window at the point (a dialog's button), else to the window itself (a menu item); keys and text go to the focused window inside it, else to the window itself, which its modal loop routes. The reply has `hwnd` instead of `address`:
+
+```bat
+echo {"op":"input","hwnd":1715004,"click":"left","x":800,"y":600} | bin\x86\DelphiSpyInject.exe --hwnd 1715004 --timeout 15000 --request -
+echo {"op":"input","topmost":true,"keys":"Down Enter"} | bin\x86\DelphiSpyInject.exe --hwnd 1715004 --timeout 15000 --request -
+```
+
+Op `windows` (VCL targets) lists the windows of the process, so a dialog or menu can be found first: without `"hwnd"`, the top-level windows, menus and dialogs included, with `"topmost"` the handle of the topmost visible one; with `"hwnd"`, the child windows of that window. Each entry has `hwnd`, `className`, `text`, `rect` (physical screen coordinates), `visible` and `enabled`:
+
+```bat
+echo {"op":"windows"} | bin\x86\DelphiSpyInject.exe --hwnd 1715004 --request -
+echo {"op":"windows","hwnd":1715004} | bin\x86\DelphiSpyInject.exe --hwnd 1715004 --request -
+```
 
 ### Control paths
 

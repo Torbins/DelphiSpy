@@ -56,6 +56,18 @@ function SetMember(Ctrl: TObject; Request: TJSONObject; out Changed: TJSONObject
 // Request names, whole (reports shorten long values), or an error report
 function ValueReply(Ctrl: TObject; Request: TJSONObject): string;
 
+// The topmost visible top-level window of this process, in z-order
+// (the first visible own-process window EnumWindows meets), or 0
+function TopmostWindow: HWND;
+// Op "windows": the top-level windows of this process, menus and dialogs
+// included, with "topmost" the handle TopmostWindow returns; with "hwnd",
+// the child windows of that window instead
+function WindowsReply(Request: TJSONObject): string;
+// The "hwnd" of Request, as an Int64 number or a decimal or $hex string
+function RequestHwnd(Request: TJSONObject; out Wnd: HWND): Boolean;
+// Wnd is a live window of this process
+function OwnWindow(Wnd: HWND): Boolean;
+
 // The deepest window at a physical screen point, disabled ones included
 // (WindowFromPoint skips those), as DelphiSpy's finder resolves it. With
 // AtCursor, the window at the mouse cursor, whose position Pt returns.
@@ -581,6 +593,134 @@ begin
         Break;
       Result := Child;
     until False;
+  finally
+    if Old <> 0 then
+      SetContext(Old);
+  end;
+end;
+
+var
+  TopmostFound: HWND;
+
+function TopmostCallback(Wnd: HWND; LParam: LPARAM): BOOL; stdcall;
+var
+  Pid: DWORD;
+begin
+  Result := True; // keep enumerating
+  if not IsWindowVisible(Wnd) then
+    Exit;
+  if (GetWindowThreadProcessId(Wnd, Pid) = 0) or (Pid <> GetCurrentProcessId) then
+    Exit;
+  TopmostFound := Wnd;
+  Result := False;
+end;
+
+function TopmostWindow: HWND;
+begin
+  TopmostFound := 0;
+  EnumWindows(@TopmostCallback, 0);
+  Result := TopmostFound;
+end;
+
+function RequestHwnd(Request: TJSONObject; out Wnd: HWND): Boolean;
+var
+  Value: Int64;
+  Number: UInt64;
+  Text: string;
+begin
+  Wnd := 0;
+  if Request.TryGetValue<Int64>('hwnd', Value) then
+    Wnd := HWND(Value)
+  else if Request.TryGetValue<string>('hwnd', Text) and TryStrToUInt64(Text, Number) then
+    Wnd := HWND(Number);
+  Result := Wnd <> 0;
+end;
+
+function OwnWindow(Wnd: HWND): Boolean;
+var
+  Pid: DWORD;
+begin
+  Result := (Wnd <> 0) and IsWindow(Wnd) and (GetWindowThreadProcessId(Wnd, Pid) <> 0) and
+    (Pid = GetCurrentProcessId);
+end;
+
+// One entry of op "windows": a window of this process, with its physical rect
+function WindowEntry(Wnd: HWND): TJSONObject;
+var
+  Buffer: array[0..255] of Char;
+  ClassName, Text: string;
+  R: TRect;
+begin
+  Result := TJSONObject.Create;
+  AddInt(Result, 'hwnd', Wnd);
+  SetString(ClassName, Buffer, GetClassName(Wnd, Buffer, Length(Buffer)));
+  AddStr(Result, 'className', ClassName);
+  SetString(Text, Buffer, GetWindowText(Wnd, Buffer, Length(Buffer)));
+  AddStr(Result, 'text', Text);
+  GetWindowRect(Wnd, R);
+  Result.AddPair('rect', RectJson(R));
+  AddBool(Result, 'visible', IsWindowVisible(Wnd));
+  AddBool(Result, 'enabled', IsWindowEnabled(Wnd));
+end;
+
+var
+  EntryList: TJSONArray;
+
+function WindowListCallback(Wnd: HWND; LParam: LPARAM): BOOL; stdcall;
+var
+  Pid: DWORD;
+begin
+  Result := True; // keep enumerating
+  if (GetWindowThreadProcessId(Wnd, Pid) = 0) or (Pid <> GetCurrentProcessId) then
+    Exit;
+  EntryList.Add(WindowEntry(Wnd));
+end;
+
+function ChildListCallback(Wnd: HWND; LParam: LPARAM): BOOL; stdcall;
+begin
+  Result := True; // keep enumerating
+  EntryList.Add(WindowEntry(Wnd));
+end;
+
+function WindowsReply(Request: TJSONObject): string;
+var
+  SetContext: TSetThreadDpiAwarenessContext;
+  Old: THandle;
+  Wnd: HWND;
+  Reply: TJSONObject;
+begin
+  if RequestHwnd(Request, Wnd) and not OwnWindow(Wnd) then
+    Exit(ErrorReport(Format('Window $%x is not a window of this process.', [NativeUInt(Wnd)])));
+  // Physical rects, also in a DPI-unaware target
+  @SetContext := GetProcAddress(GetModuleHandle(user32), 'SetThreadDpiAwarenessContext');
+  Old := 0;
+  if Assigned(SetContext) then
+    Old := SetContext(DpiAwarenessPerMonitorV2);
+  try
+    Reply := TJSONObject.Create;
+    try
+      AddBool(Reply, 'ok', True);
+      EntryList := TJSONArray.Create;
+      try
+        if Wnd <> 0 then
+        begin
+          AddInt(Reply, 'hwnd', Wnd);
+          EnumChildWindows(Wnd, @ChildListCallback, 0);
+        end
+        else
+        begin
+          EnumWindows(@WindowListCallback, 0);
+          AddInt(Reply, 'topmost', TopmostWindow);
+        end;
+        Reply.AddPair('windows', EntryList);
+        EntryList := nil;
+        Result := Reply.ToJSON;
+      finally
+        EntryList.Free;
+      end;
+    finally
+      Reply.Free;
+    end;
   finally
     if Old <> 0 then
       SetContext(Old);
