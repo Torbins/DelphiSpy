@@ -36,14 +36,15 @@ unit DelphiSpy.IdleWait;
     message (GetMessage/WaitMessage), so the tick means the loop reached
     that wait, with everything queued before the posted message already
     handled; in TApplication.Idle that wait follows OnIdle, so this never
-    fires before the handler returned. Dialogs invoked through WinAPI
-    (MessageBox, DialogBox, the common dialogs) run their own nested
-    user32 loop, which dispatches our message-only window's messages but
-    never calls TApplication.HandleMessage, so OnIdle never fires there
-    (a VCL TForm.ShowModal loop does call HandleMessage, and is caught by
-    the link above). Such a loop that waits for messages is caught by the
-    timer; one that polls the queue (a menu being tracked, a window being
-    moved) is not, and neither is a loop that never waits.
+    fires before the handler returned. Loops invoked through WinAPI run
+    their own nested user32 loop, which dispatches our message-only
+    window's messages but never calls TApplication.HandleMessage, so
+    OnIdle never fires there (a VCL TForm.ShowModal loop does call
+    HandleMessage, and is caught by the link above): dialogs
+    (MessageBox, DialogBox, the common dialogs) and popup menus
+    (TrackPopupMenu, including TPopupMenu.Popup). Such a loop that waits
+    for messages is caught by the timer; one that polls the queue (a
+    window being moved) is not, and neither is a loop that never waits.
 
   Once no one waits, OnIdle gets its handler back, unless the application
   assigned another since; a link is never freed, since the application may
@@ -52,8 +53,7 @@ unit DelphiSpy.IdleWait;
   for FireMonkey alike.
 
   Not idle in this sense: a modal loop that polls the queue without
-  waiting (a menu being tracked, a window being moved), or input not
-  delivered to the thread yet. }
+  waiting (a window being moved), or input not delivered to the thread yet. }
 
 interface
 

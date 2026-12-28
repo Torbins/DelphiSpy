@@ -180,6 +180,25 @@ object frmTest: TfrmTest
         Width = 80
       end>
   end
+  object btnMenu: TButton
+    Left = 360
+    Top = 210
+    Width = 100
+    Height = 28
+    Caption = 'Menu'
+    TabOrder = 13
+    OnClick = btnMenuClick
+  end
+  object pmTest: TPopupMenu
+    Left = 360
+    Top = 248
+    object miAlpha: TMenuItem
+      Caption = 'Alpha'
+    end
+    object miBeta: TMenuItem
+      Caption = 'Beta'
+    end
+  end
   object alMain: TActionList
     Left = 384
     Top = 16

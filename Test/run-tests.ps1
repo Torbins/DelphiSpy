@@ -26,6 +26,18 @@ public static class Win {
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr wnd, StringBuilder s, int n);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr wnd, StringBuilder s, int n);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string cls, string title);
+    [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc proc, IntPtr data);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr wnd);
+
+    // The first visible window of a class (a popup menu has no title)
+    public static IntPtr FindWindowByClass(string cls) {
+        IntPtr found = IntPtr.Zero;
+        EnumWindows((w, d) => {
+            if (IsWindowVisible(w) && ClassOf(w) == cls) { found = w; return false; }
+            return true;
+        }, IntPtr.Zero);
+        return found;
+    }
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr wnd, out RECT rect);
     [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
     [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr wnd, uint msg, IntPtr w, IntPtr l);
@@ -569,6 +581,35 @@ foreach ($v in $variants) {
         $i = IdleRequest $v.Arch $d
         Check 'idle after dialog ok' $i.ok $true
         Check 'idle after dialog idle' $i.idle $true
+
+        # A popup menu: TrackPopupMenu runs user32's own loop, like a dialog.
+        # Dismiss it with Escape, which the menu loop takes as a cancel.
+        $m = Inspect $v.Arch (Child $form 'TButton' 'Menu')
+        Check 'menu button name' $m.control.name 'btnMenu'
+        $i = Request $v.Arch $m @{ op = 'input'; click = 'left'; wait = $false }
+        Check 'menu click posted' $i.ok $true
+        $menu = [IntPtr]::Zero
+        for ($n = 0; $n -lt 50; $n++) {
+            $menu = [Win]::FindWindowByClass('#32768')
+            if ($menu -ne [IntPtr]::Zero) { break }
+            Start-Sleep -Milliseconds 100
+        }
+        Check 'popup menu appeared' ($menu -ne [IntPtr]::Zero) $true
+        if ($menu -ne [IntPtr]::Zero) {
+            $i = IdleRequest $v.Arch $m 5000
+            Check 'idle with popup menu ok' $i.ok $true
+            Check 'idle with popup menu idle' $i.idle $true
+            [void][Win]::PostMessage($menu, 0x100, [IntPtr]0x1B, [IntPtr]::Zero)
+            [void][Win]::PostMessage($menu, 0x101, [IntPtr]0x1B, [IntPtr]::Zero)
+            for ($n = 0; $n -lt 50; $n++) {
+                if ([Win]::FindWindowByClass('#32768') -eq [IntPtr]::Zero) { break }
+                Start-Sleep -Milliseconds 100
+            }
+            Check 'popup menu dismissed' ([Win]::FindWindowByClass('#32768') -eq [IntPtr]::Zero) $true
+        }
+        $i = IdleRequest $v.Arch $m
+        Check 'idle after popup menu ok' $i.ok $true
+        Check 'idle after popup menu idle' $i.idle $true
 
         Start-Sleep -Milliseconds 300
         Check 'target exited' $proc.HasExited $false

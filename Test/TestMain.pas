@@ -4,7 +4,7 @@ interface
 
 uses
   Winapi.Windows, System.SysUtils, System.Classes, System.Actions, Vcl.Controls, Vcl.Forms,
-  Vcl.StdCtrls, Vcl.ExtCtrls, Vcl.ComCtrls, Vcl.ActnList, Vcl.Grids, TestFrame;
+  Vcl.StdCtrls, Vcl.ExtCtrls, Vcl.ComCtrls, Vcl.ActnList, Vcl.Grids, Vcl.Menus, TestFrame;
 
 type
   TfrmTest = class(TForm)
@@ -27,9 +27,14 @@ type
     hkSave: THotKey;
     sgCells: TStringGrid;
     btnDialog: TButton;
+    btnMenu: TButton;
+    pmTest: TPopupMenu;
+    miAlpha: TMenuItem;
+    miBeta: TMenuItem;
     procedure FormCreate(Sender: TObject);
     procedure btnOkClick(Sender: TObject);
     procedure btnDialogClick(Sender: TObject);
+    procedure btnMenuClick(Sender: TObject);
     procedure actSaveExecute(Sender: TObject);
   end;
 
@@ -92,6 +97,16 @@ begin
   // Application.HandleMessage (and OnIdle) never runs while it is open.
   // The idle tests in run-tests.ps1 wait for idle with it open.
   MessageBox(Handle, 'DelphiSpy dialog test', 'DelphiSpy dialog', MB_OK);
+  Tag := Tag + 1;
+end;
+
+procedure TfrmTest.btnMenuClick(Sender: TObject);
+begin
+  // A popup menu: TrackPopupMenu runs user32's own nested loop, like a
+  // WinAPI dialog, so Application.HandleMessage (and OnIdle) never runs
+  // while it is open. The idle tests in run-tests.ps1 wait for idle
+  // with it open.
+  pmTest.Popup(250, 250);
   Tag := Tag + 1;
 end;
 
