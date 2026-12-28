@@ -296,7 +296,7 @@ echo {"op":"input","hwnd":1715004,"click":"left","x":800,"y":600} | bin\x86\Delp
 echo {"op":"input","topmost":true,"keys":"Down Enter"} | bin\x86\DelphiSpyInject.exe --hwnd 1715004 --timeout 15000 --request -
 ```
 
-Op `windows` (VCL targets) lists the windows of the process, so a dialog or menu can be found first: without `"hwnd"`, the top-level windows, menus and dialogs included, with `"topmost"` the handle of the topmost visible one; with `"hwnd"`, the child windows of that window. Each entry has `hwnd`, `className`, `text`, `rect` (physical screen coordinates), `visible` and `enabled`:
+Op `windows` lists the windows of the process, so a dialog or menu can be found first: without `"hwnd"`, the top-level windows, menus and dialogs included, with `"topmost"` the handle of the topmost visible one; with `"hwnd"`, the child windows of that window. Each entry has `hwnd`, `className`, `text`, `rect` (physical screen coordinates), `visible` and `enabled`:
 
 ```bat
 echo {"op":"windows"} | bin\x86\DelphiSpyInject.exe --hwnd 1715004 --request -

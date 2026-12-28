@@ -678,6 +678,14 @@ function FmxRequest($Arch, [IntPtr]$Form, [hashtable]$Body) {
     return ($out -join '') | ConvertFrom-Json
 }
 
+# Ops "windows" and "input" by "hwnd" or "topmost": raw-window input waits
+# for idle, so the injector's own timeout must leave room for it
+function FmxWindowRequest($Arch, [IntPtr]$Form, [hashtable]$Body) {
+    $out = ($Body | ConvertTo-Json -Compress) |
+        & "$Root\bin\$Arch\DelphiSpyInject.exe" --hwnd $Form.ToInt64() --timeout 15000 --request -
+    return ($out -join '') | ConvertFrom-Json
+}
+
 # The address of the object below $Address that the names lead to
 function FmxFind($Arch, [IntPtr]$Form, $Address, [string[]]$Names) {
     foreach ($n in $Names) {
@@ -941,6 +949,54 @@ foreach ($v in $fmxVariants) {
         [void](FmxRequest $a $form @{ op = 'input'; path = '//btnOk'; click = 'left' })
         $t2 = (FmxRequest $a $form @{ op = 'eval'; address = $fa; expression = 'Tag' }).value
         Check 'FMX click lands once' ([int]$t2 - [int]$t) 1
+
+        # A WinAPI dialog (MessageBox): idle is detected in its user32 loop,
+        # and input to it goes by "hwnd" or by "topmost", as for VCL targets
+        $d = FmxRequest $a $form @{ op = 'get'; path = '//btnDialog' }
+        Check 'dialog button name' $d.control.name 'btnDialog'
+        $i = FmxRequest $a $form @{ op = 'input'; path = '//btnDialog'; click = 'left'; wait = $false }
+        Check 'FMX dialog click posted' $i.ok $true
+        $dialog = [IntPtr]::Zero
+        for ($n = 0; $n -lt 50; $n++) {
+            $dialog = [Win]::FindWindow('#32770', 'DelphiSpy dialog')
+            if ($dialog -ne [IntPtr]::Zero) { break }
+            Start-Sleep -Milliseconds 100
+        }
+        Check 'FMX dialog appeared' ($dialog -ne [IntPtr]::Zero) $true
+        if ($dialog -ne [IntPtr]::Zero) {
+            $i = FmxWindowRequest $a $form @{ op = 'idle'; timeout = 5000 }
+            Check 'FMX idle with WinAPI dialog ok' $i.ok $true
+            Check 'FMX idle with WinAPI dialog idle' $i.idle $true
+            # Op "windows" lists the dialog, and names it topmost
+            $ws = FmxWindowRequest $a $form @{ op = 'windows' }
+            Check 'FMX windows ok' $ws.ok $true
+            Check 'FMX windows topmost is dialog' $ws.topmost $dialog.ToInt64()
+            Check 'FMX windows has dialog' (@($ws.windows | Where-Object { $_.hwnd -eq $dialog.ToInt64() -and $_.className -eq '#32770' }).Count) 1
+            # Click its OK button through op "input" by "hwnd"
+            $kids = FmxWindowRequest $a $form @{ op = 'windows'; hwnd = $dialog.ToInt64() }
+            $ok = $kids.windows | Where-Object { $_.className -eq 'Button' -and $_.text -eq 'OK' }
+            $i = FmxWindowRequest $a $form @{ op = 'input'; hwnd = $dialog.ToInt64(); click = 'left';
+                x = [int](($ok.rect.left + $ok.rect.right) / 2); y = [int](($ok.rect.top + $ok.rect.bottom) / 2) }
+            Check 'FMX dialog OK click ok' $i.ok $true
+            Check 'FMX dialog OK click hwnd' $i.hwnd $dialog.ToInt64()
+            for ($n = 0; $n -lt 50; $n++) {
+                if ([Win]::FindWindow('#32770', 'DelphiSpy dialog') -eq [IntPtr]::Zero) { break }
+                Start-Sleep -Milliseconds 100
+            }
+            Check 'FMX dialog dismissed' ([Win]::FindWindow('#32770', 'DelphiSpy dialog') -eq [IntPtr]::Zero) $true
+        }
+        # Again, dismissed by a key sent to the topmost window
+        $i = FmxRequest $a $form @{ op = 'input'; path = '//btnDialog'; click = 'left'; wait = $false }
+        for ($n = 0; $n -lt 50; $n++) {
+            if ([Win]::FindWindow('#32770', 'DelphiSpy dialog') -ne [IntPtr]::Zero) { break }
+            Start-Sleep -Milliseconds 100
+        }
+        $i = FmxWindowRequest $a $form @{ op = 'input'; topmost = $true; keys = 'Esc' }
+        Check 'FMX dialog Esc ok' $i.ok $true
+        Check 'FMX dialog dismissed by Esc' ([Win]::FindWindow('#32770', 'DelphiSpy dialog') -eq [IntPtr]::Zero) $true
+        $i = FmxWindowRequest $a $form @{ op = 'idle'; timeout = 5000 }
+        Check 'FMX idle after dialog ok' $i.ok $true
+        Check 'FMX idle after dialog idle' $i.idle $true
 
         if ($v.Memory -eq 'shared by the target') {
             # The inspector must finalize itself before the exe frees the memory manager it

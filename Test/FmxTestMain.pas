@@ -15,12 +15,14 @@ type
     lytHost: TLayout;
     cmbChoice: TComboBox;
     btnAction: TButton;
+    btnDialog: TButton;
     alMain: TActionList;
     actSave: TAction;
     rctColor: TRectangle;
     lstItems: TListBox;
     procedure FormCreate(Sender: TObject);
     procedure btnOkClick(Sender: TObject);
+    procedure btnDialogClick(Sender: TObject);
     procedure actSaveExecute(Sender: TObject);
   public
     fraSample: TfraFmxSample;
@@ -33,6 +35,8 @@ var
   frmFmxTest: TfrmFmxTest;
 
 implementation
+
+uses Winapi.Windows;
 
 {$R *.fmx}
 
@@ -104,6 +108,13 @@ end;
 procedure TfrmFmxTest.btnOkClick(Sender: TObject);
 begin
   Tag := Tag + 1;
+end;
+
+procedure TfrmFmxTest.btnDialogClick(Sender: TObject);
+begin
+  // A WinAPI dialog: MessageBox runs user32's own loop, which never calls
+  // OnIdle, like in the VCL test target (TestMain.pas)
+  MessageBox(0, 'DelphiSpy FMX dialog test', 'DelphiSpy dialog', MB_OK);
 end;
 
 procedure TfrmFmxTest.actSaveExecute(Sender: TObject);

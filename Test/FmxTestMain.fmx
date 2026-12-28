@@ -74,6 +74,15 @@ object frmFmxTest: TfrmFmxTest
     Size.PlatformDefault = False
     TabOrder = 4
   end
+  object btnDialog: TButton
+    Position.X = 310.000000000000000000
+    Position.Y = 200.000000000000000000
+    Size.Width = 130.000000000000000000
+    Size.Height = 28.000000000000000000
+    Size.PlatformDefault = False
+    Text = 'Dialog'
+    OnClick = btnDialogClick
+  end
   object alMain: TActionList
     object actSave: TAction
       Text = 'Save'
